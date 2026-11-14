@@ -107,6 +107,8 @@ type PlanAgent = {
   color: string;
   task: string;
   enabled: boolean;
+  /** The skills in this plan this one builds on: it runs after them and is handed their results. */
+  after?: string[];
 };
 type PlanMessage = {
   kind: 'plan';
@@ -1820,6 +1822,16 @@ function PlanCard({
                   {hasResult && !isRunning && <span className="text-emerald-500 text-[10px]">✓</span>}
                 </div>
                 <p className="text-[10px] text-slate-500 leading-snug">{agent.task}</p>
+                {(() => {
+                  // Shown only for the skills still switched on: one that was
+                  // turned off is not waited for.
+                  const waitsFor = (agent.after ?? [])
+                    .map((key) => agents.find((other) => other.key === key && other.enabled)?.name)
+                    .filter(Boolean);
+                  return agent.enabled && waitsFor.length > 0 ? (
+                    <p className="text-[10px] text-slate-400 leading-snug">Builds on {waitsFor.join(' and ')}</p>
+                  ) : null;
+                })()}
                 {hasResult && (
                   <p className="mt-1 text-[10px] text-slate-700 leading-snug line-clamp-2">{hasResult}</p>
                 )}

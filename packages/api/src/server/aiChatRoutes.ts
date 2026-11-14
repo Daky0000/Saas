@@ -43,6 +43,7 @@ import {
   PLANNER_SYSTEM, claimsCreatedWork, creationBrief, findCliches, isCreationRequest, mentionsFormats, parsePlan, planChunks, planSummary,
   plannerPrompt, rebalanceFormats, requestedCount, requestedDays, voiceRules, wantsCreation, type PlanRequest, type PlannedPost,
 } from './contentIntelligence.ts';
+import { STRENGTH_BUDGET, buildPlan, buildsOn, clearPlan, gradeStep, handedOver, planWaves, rankSkills, shortlist, skillIdentity } from './agentTeam/skills.ts';
 import {
   BATCH_MAX_POSTS, CUSTOM_INSTRUCTIONS_MAX, batchPosts, claimPendingAction, createPendingAction, customInstructionsBlock,
   ensureChatTables, estimateToolCredits, finishPendingAction, getCustomInstructions, sanitizeSessionMessages, saveCustomInstructions,
@@ -2806,13 +2807,36 @@ export function registerAIChatRoutes({
 
       const orchFastModel = aiCfgOrch.provider === 'google' ? resolveGeminiModel(aiCfgOrch.model) : FAST_MODEL;
 
-      const orchSystemPrompt = `You are a routing assistant for a marketing AI team. Decide if a user message requires a coordinated multi-agent response from specialist agents (Nova=creative director, Sage=strategy analyst, Aria=analytics, Flux=automation) or can be handled directly by the main assistant.
+      // One assistant, many skills (agentTeam/skills.ts). Every specialist is a
+      // skill a plan may use; this prompt used to name four of them, so the
+      // other eighteen could never be chosen. The wording is scored first: a
+      // request that plainly names two to four crafts is a plan with no model
+      // call, and an unclear one gives the model a shortlist and nothing else.
+      const ranked = rankSkills(lastUserMsg, AGENT_DEFS);
+      const settled = clearPlan(ranked);
+      if (settled) {
+        const byKey = new Map(ranked.map((entry) => [entry.key, entry]));
+        const plan = buildPlan(
+          settled.map((key) => ({ key, task: `Cover the ${byKey.get(key)?.matched.join(', ') || AGENT_DEFS[key].role.toLowerCase()} side of this request.` })),
+          AGENT_DEFS,
+          `A plan across ${settled.map((key) => AGENT_DEFS[key].role).join(', ')}.`,
+        );
+        if (plan) {
+          recordFastPathSavings(450);
+          return res.json({ ...plan, routedBy: 'rules' });
+        }
+      }
+      const offered = shortlist(ranked);
+      if (offered.length < 2) return res.json({ type: 'direct' });
+      const offeredList = offered.map((key) => `${key} = ${AGENT_DEFS[key].name}, ${AGENT_DEFS[key].role}`).join('; ');
+
+      const orchSystemPrompt = `You are a routing assistant for a marketing AI assistant that holds many specialist skills. Decide if a user message needs a coordinated plan across several skills, or can be handled directly by the main assistant. The skills that fit this message (${offeredList}). Use only these keys.
 
 Return ONLY valid JSON. No markdown fences, no explanation.
 
 If single agent: {"type":"direct"}
 
-If multi-agent (complex campaign, brand strategy, platform automation, multi-domain analysis): {"type":"plan","summary":"one sentence describing the overall task","agents":[{"key":"nova","name":"Nova","icon":"◉","color":"#EC4899","task":"what Nova should focus on"},{"key":"sage","name":"Sage","icon":"◈","color":"#10B981","task":"..."}]}
+If several skills (complex campaign, brand strategy, platform automation, multi-domain analysis): {"type":"plan","summary":"one sentence describing the overall task","agents":[{"key":"<a key from the list>","task":"what that skill should work out, in one sentence"}]}
 
 Rules:
 - Include only genuinely relevant agents (2-4 max)
@@ -2832,7 +2856,14 @@ Rules:
       try {
         const parsed = JSON.parse(raw);
         if (parsed.type === 'plan' && Array.isArray(parsed.agents) && parsed.agents.length >= 2) {
-          return res.json(parsed);
+          // Built from our own definitions: the model chooses keys and writes
+          // each task, and only from the shortlist it was offered.
+          const plan = buildPlan(
+            (parsed.agents as any[]).filter((a) => offered.includes(String(a?.key))).map((a) => ({ key: String(a.key), task: String(a.task ?? '') })),
+            AGENT_DEFS,
+            String(parsed.summary ?? ''),
+          );
+          if (plan) return res.json({ ...plan, routedBy: 'model' });
         }
       } catch (_err) { /* fall through */ }
       return res.json({ type: 'direct' });
@@ -2903,13 +2934,25 @@ Rules:
 
       const agentFastModel = aiCfg.provider === 'google' ? resolveGeminiModel(aiCfg.model) : FAST_MODEL;
 
-      await Promise.all(enabledAgents.map(async (agent) => {
+      // Skills that do not build on each other run together; a skill that
+      // builds on another waits for it and is handed its result. They used to
+      // all start at once, so the caption was written before the hook it was
+      // meant to build on existed. The order is worked out here from the keys,
+      // never taken from the request.
+      const planKeys = enabledAgents.map((a) => a.key);
+      const waves = planWaves(planKeys);
+      const runStep = async (agent: (typeof enabledAgents)[number]) => {
         send({ type: 'agent_start', key: agent.key, name: agent.name, icon: agent.icon, color: agent.color });
         try {
           const def = AGENT_DEFS[agent.key];
-          const basePrompt = templateMap[agent.key] || (def ? `You are ${def.name}, ${def.role} on the Dakyworld Hub marketing team.` : `You are ${agent.name}.`);
+          const upstream = buildsOn(agent.key, planKeys);
+          const handed = handedOver(agentResults.filter((r) => upstream.includes(r.key)));
+          // Graded by what the step asks for, which sets its room and the paid model behind the free ones.
+          const grade = gradeStep({ task: String(agent.task ?? ''), request: String(lastUserMsg), buildsOn: handed ? upstream.length : 0 });
+          const budget = STRENGTH_BUDGET[grade.strength];
+          const basePrompt = `${skillIdentity(def, agent.name)}${templateMap[agent.key] ? `\n\nThe skill's own instructions:\n${templateMap[agent.key]}` : ''}`;
           const skill = skillMap[agent.key] || '';
-          const agentSystem = `${basePrompt}${skill ? `\n\nWhat you know about this user:\n${skill}` : ''}${sharedContext ? `\n\nLive workspace context (shared with the whole team):\n${sharedContext}` : ''}\n\nYour specific task: ${agent.task}\n\nGive a concise expert analysis (3-5 sentences or a brief bullet list). No intros or sign-offs. Pure insight.`;
+          const agentSystem = `${basePrompt}${skill ? `\n\nWhat you know about this user:\n${skill}` : ''}${sharedContext ? `\n\nLive workspace context (shared with the whole team):\n${sharedContext}` : ''}${handed ? `\n\n${handed}` : ''}\n\nYour specific task: ${agent.task}\n\nGive a concise expert analysis (${budget.sentences}). No intros or sign-offs. Pure insight.`;
 
           const analysis = await callAINonStreaming(
             aiCfg.provider,
@@ -2917,8 +2960,8 @@ Rules:
             agentFastModel,
             agentSystem,
             lastUserMsg.slice(0, 1000),
-            350,
-            { userId: auth.userId, feature: `team_agent_${agent.key}` }
+            budget.maxTokens,
+            { userId: auth.userId, feature: budget.feature(agent.key) }
           );
           agentResults.push({ key: agent.key, name: agent.name, icon: agent.icon, color: agent.color, task: agent.task, analysis });
           send({ type: 'agent_done', key: agent.key, name: agent.name, icon: agent.icon, color: agent.color, analysis });
@@ -2926,7 +2969,10 @@ Rules:
           logger.error('Unhandled error:', err);
           send({ type: 'agent_done', key: agent.key, name: agent.name, icon: agent.icon, color: agent.color, analysis: '' });
         }
-      }));
+      };
+      for (const wave of waves) {
+        await Promise.all(enabledAgents.filter((a) => wave.includes(a.key)).map(runStep));
+      }
 
       send({ type: 'synthesis_start' });
       const userMemBlock = allMemory.length > 0
@@ -2939,7 +2985,7 @@ Rules:
         .join('\n\n');
 
       const synthSystem = `${AI_SYSTEM_PROMPT_DEFAULT.replace('{USER_MEMORY}', userMemBlock)}${sharedContext ? `\n\n## LIVE WORKSPACE\n${sharedContext}` : ''}\n\n${AI_CORE_RULES}\n\n${TEAM_SYNTHESIS_RULES}`;
-      const synthPrompt = `${lastUserMsg}\n\n---\nYour specialist team has analyzed this:\n\n${teamContext}\n\nSynthesize their insights into one unified, decisive recommendation. Be the orchestrator — build on their analyses, don't just repeat them.`;
+      const synthPrompt = `${lastUserMsg}\n\n---\nYour specialist team has analyzed this:\n\n${teamContext}\n\nSynthesize their insights into one unified, decisive recommendation. Be the orchestrator — build on their analyses, don't just repeat them. Check each one against what was actually asked before relying on it: where two disagree, decide and say why; where one is thin or missed the point, say what is still unanswered rather than papering over it.`;
 
       let synthesisText = '';
       // Free first for the synthesis too; the paid stream below only runs when
