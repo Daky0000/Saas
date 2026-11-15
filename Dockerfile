@@ -60,7 +60,9 @@ RUN npm --workspace @contentflow/api run build
 FROM node:24-alpine
 WORKDIR /app
 
-RUN apk add --no-cache openssl
+# ffmpeg joins a produced video's scenes into one file (server/videoProduction.ts);
+# the DejaVu font is what its on-screen lines are set in.
+RUN apk add --no-cache openssl ffmpeg ttf-dejavu
 
 COPY package*.json ./
 COPY packages/api/package*.json ./packages/api/

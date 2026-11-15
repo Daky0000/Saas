@@ -179,6 +179,8 @@ export const DEFAULT_TOOL_RULES: Record<string, ToolRule> = {
   magnific_generate_image: { risk: 'spend', perTurn: 3, maxArgChars: 6_000 },
   magnific_edit_image: { risk: 'spend', perTurn: 3, maxArgChars: 6_000 },
   magnific_generate_video: { risk: 'spend', perTurn: 1, maxArgChars: 6_000 },
+  magnific_produce_video: { risk: 'spend', perTurn: 1, maxArgChars: 14_000 },
+  set_growth_plan: { risk: 'write', perTurn: 3, maxArgChars: 6_000 },
   magnific_lip_sync: { risk: 'spend', perTurn: 1, maxArgChars: 6_000 },
   magnific_generate_audio: { risk: 'spend', perTurn: 2, maxArgChars: 6_000 },
   magnific_space_or_flow: { risk: 'spend', perTurn: 1, maxArgChars: 6_000 },

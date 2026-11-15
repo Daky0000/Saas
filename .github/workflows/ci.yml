@@ -41,5 +41,11 @@ jobs:
       - name: Build web + api
         run: npm run build
 
+      # The video production test joins real clips; without ffmpeg it would be skipped.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+
       - name: Run API tests
+        env:
+          FFMPEG_FONT: /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
         run: npm test

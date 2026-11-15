@@ -5,6 +5,7 @@ import {
   normalizeFormat, normalizePlatform, postCredits, type SocialFormat, type SocialPlatform,
 } from './socialFormats.ts';
 import { creditsForMagnific, economyImageCharge, magnificAudioCost, magnificEditCost, magnificImageCost, magnificLipSyncCost, magnificOneCost, magnificVideoCost } from './aiPricing.ts';
+import { normalizeProduction, scriptLines, totalSeconds, type Production, type Scene } from './videoProduction.ts';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Chat sessions (history) and credit-gated actions.
@@ -62,6 +63,22 @@ export function ensureChatTables(query: Query): Promise<void> {
 }
 
 export interface CreditEstimate { credits: number; label: string; lines: string[] }
+
+/** The storyboard a production call carries: the one the server planned, else the scenes the call listed. */
+export function productionOf(input: any): Production | null {
+  return normalizeProduction(input?.production ?? input);
+}
+
+/** What one scene's clip costs, in credits — the same figure the estimate shows and the run charges. */
+export function sceneCredits(input: any, scene: Scene): number {
+  return creditsForMagnific(magnificVideoCost(defaultVideoModel(input), { duration: scene.seconds, resolution: input?.resolution, generate_audio: Boolean(input?.generate_audio) }));
+}
+
+/** What the music under a production costs; 0 when it has none. */
+export function productionMusicCredits(input: any, production: Production): number {
+  if (input?.music === false || !production.music) return 0;
+  return creditsForMagnific(magnificAudioCost('music-generation', totalSeconds(production)));
+}
 
 /**
  * What a tool call will cost, from the same rates the tools charge. Null for
@@ -122,6 +139,24 @@ export function estimateToolCredits(name: string, input: any): CreditEstimate | 
       const model = defaultVideoModel(input);
       const credits = creditsForMagnific(magnificVideoCost(model, input ?? {}));
       return { credits, label: `Generate a video (${model})`, lines: [`${model}, ${Number(input?.duration) || 5} s${input?.resolution ? ` ${input.resolution}` : ''}${input?.generate_audio ? ' with audio' : ''}: ${credits} credits`] };
+    }
+    case 'magnific_produce_video': {
+      const production = productionOf(input);
+      // Nothing to price until there is a storyboard (the chat plans one before it estimates).
+      if (!production) return null;
+      const model = defaultVideoModel(input);
+      const clips = production.scenes.reduce((sum, scene) => sum + sceneCredits(input, scene), 0);
+      const music = productionMusicCredits(input, production);
+      const seconds = totalSeconds(production);
+      const n = production.scenes.length;
+      return {
+        credits: clips + music,
+        label: `Produce “${production.title}” — ${n} scene${n === 1 ? '' : 's'}, ${seconds} s`,
+        lines: [
+          ...scriptLines(production),
+          `${n} clip${n === 1 ? '' : 's'} on ${model}${input?.generate_audio ? ' with sound' : ''}: ${clips} credits${music ? `, music: ${music} credits` : ''}. Joined into one ${production.aspect_ratio} video with the on-screen lines. You're only charged for the scenes that are made.`,
+        ],
+      };
     }
     case 'magnific_lip_sync': {
       const credits = creditsForMagnific(magnificLipSyncCost());
