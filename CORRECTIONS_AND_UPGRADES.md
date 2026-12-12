@@ -112,4 +112,8 @@ The campaign planner reads recent titles and openings to reduce repeated angles 
 Paystack now supports the timestamped `Paystack-Signature` header using per-mode signing secrets, a 300-second replay window, raw-body validation, and overlapping rotation signatures. Legacy `x-paystack-signature` remains supported when the timestamped header is absent. Configure the signing secret in Payment Management or `PAYSTACK_TEST_SIGNING_SECRET` / `PAYSTACK_LIVE_SIGNING_SECRET` when migrating. Source: https://paystack.com/docs/payments/webhooks/.
 
 Local regression validation currently passes 434 tests with zero failures; 12 PostgreSQL/FFmpeg checks require CI. The web/API production build completes, with the existing large admin-bundle warning. GitHub CI now also runs on audit branches to validate the isolated PostgreSQL migration, payment, reservation, campaign, and real FFmpeg paths before production promotion. Deployment and provider acceptance results are recorded separately below when observed.
+### Release validation
+
+GitHub Actions run [48945041099](https://github.com/Daky0000/Saas/actions/runs/48945041099) passed for commit `a426f4dc`: 488 tests, 486 passed, zero failed, two skipped. The isolated PostgreSQL generation recovery and campaign pause/checkpoint tests passed, along with the real FFmpeg video join test. Production web/API builds and secret scanning also passed. A mocked-API Playwright walkthrough passed campaign estimates, explicit spending confirmation, pause/resume, memory edit/delete, visual-memory access, mobile overflow, and browser-error checks. Re-run it with `node scripts/smoke-campaign-memory.mjs` while the Vite preview runs on port 4173. This browser check does not prove live provider delivery.
+
 
