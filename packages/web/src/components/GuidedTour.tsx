@@ -315,7 +315,7 @@ export default function GuidedTour({
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         style={{...popoverStyle,maxHeight:'calc(100dvh - 32px)',overflowY:'auto'}}
-        className="fixed z-[9995] rounded-2xl border border-slate-200/80 bg-white shadow-2xl shadow-slate-900/30 overflow-hidden transition-all duration-200 ease-out animate-in fade-in zoom-in-95"
+        className="fixed z-[9995] rounded-2xl border border-slate-200/80 bg-white shadow-2xl shadow-slate-900/30 overflow-hidden transition-opacity duration-200 motion-reduce:transition-none"
       >
         {/* Top Progress Bar */}
         <div className="h-1.5 w-full bg-slate-100">
