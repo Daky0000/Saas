@@ -91,7 +91,7 @@ export function buildCampaignJobs(deps:CampaignDeps) {
   router.get('/',async(_req,res)=>{await ready();res.json({success:true,campaigns:(await query('SELECT * FROM content_campaigns WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100',[res.locals.campaignUser])).rows});});
   router.post('/',async(req,res)=>{try{res.status(201).json({success:true,campaign:await create(req.body,res.locals.campaignUser)});}catch(e){res.status(400).json({success:false,error:e instanceof Error?e.message:'Invalid campaign'});}});
   router.get('/:id',async(req,res)=>{
-    await ready();const campaign=(await query(`SELECT c.*,(SELECT COALESCE(SUM((a.result->>'done')::int),0) FROM content_campaign_batches b JOIN chat_pending_actions a ON a.id=b.action_id WHERE b.campaign_id=c.id) AS completed_posts FROM content_campaigns c WHERE c.id=$1 AND c.user_id=$2`,[req.params.id,res.locals.campaignUser])).rows[0];
+    await ready();const campaign=(await query(`SELECT c.*,(SELECT COALESCE(SUM((a.result->>'done')::int),0)::int FROM content_campaign_batches b JOIN chat_pending_actions a ON a.id=b.action_id WHERE b.campaign_id=c.id) AS completed_posts FROM content_campaigns c WHERE c.id=$1 AND c.user_id=$2`,[req.params.id,res.locals.campaignUser])).rows[0];
     if(!campaign)return res.status(404).json({success:false,error:'Campaign not found'});
     const batches=(await query('SELECT b.*,a.result FROM content_campaign_batches b LEFT JOIN chat_pending_actions a ON a.id=b.action_id WHERE b.campaign_id=$1 ORDER BY offset_index DESC LIMIT 20',[campaign.id])).rows;
     return res.json({success:true,campaign,batches});

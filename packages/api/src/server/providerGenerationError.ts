@@ -8,7 +8,7 @@ export function generationFailure(result:{error?:unknown;taskId?:string|null}):P
   const status=Number(message.match(/\bHTTP\s+(\d{3})\b/i)?.[1]) || undefined;
   const definitive=!result.taskId && Boolean(status && status>=400 && status<500 && status!==408);
   const detail=status===401 || status===403
-    ? `Media provider rejected generation (${status}): ${message}. Enable image/video generation permissions for the configured provider key, then retry. No media credits were charged.`
+    ? `Media provider rejected generation (${status}): ${message}. Enable image/video generation permissions for the configured provider key, then retry. This rejected request was not charged.`
     : message;
   return new ProviderGenerationError(detail,definitive,status,result.taskId);
 }
