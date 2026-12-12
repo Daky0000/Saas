@@ -31,7 +31,9 @@ describe('Platform Upgrades Suite', () => {
 
     assert.equal(freeLimits.social_accounts, 2);
     assert.equal(freeLimits.approval_links, 5);
-    assert.equal(growthLimits.social_accounts, 25);
+    assert.equal(growthLimits.social_accounts, 10);
+    assert.equal(resolvePlanQuotaLimits('Starter (Monthly)').social_accounts,3);
+    assert.equal(resolvePlanQuotaLimits('Scale (Monthly)').social_accounts,Number.MAX_SAFE_INTEGER);
     assert.equal(agencyLimits.social_accounts, 9999);
 
     // Without DB pool, checkPlanQuota safely allows and reports tier limits

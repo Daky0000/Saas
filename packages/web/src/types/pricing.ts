@@ -8,6 +8,9 @@ export interface PricingPlan {
   isActive: boolean;
   discountPercentage: number;
   isOnSale: boolean;
+  creditsPerMonth?: number;
+  postLimit?: number | null;
+  userLimit?: number | null;
   createdAt: string;
   updatedAt: string;
 }

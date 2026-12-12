@@ -64,8 +64,9 @@ export function buildSalesEngine({ pool, getPlatformConfig }: SalesEngineDeps) {
   }
 
   async function getProvider(policy: SalesCallPolicy): Promise<CallProvider> {
-    if (policy.provider !== 'vapi') return new SimulatorProvider();
-    return buildVapiProvider();
+    if (policy.provider === 'simulator') return new SimulatorProvider();
+    if (policy.provider === 'vapi') return buildVapiProvider();
+    throw new Error(`Unsupported call provider: ${policy.provider}`);
   }
 
   /** Exposed for the webhook, which must pick a provider without a user id. */

@@ -27,7 +27,7 @@ function computeNextRun(frequency: string): Date | null {
 // synced when nothing happened. Job CRUD stays available so configured jobs
 // start running the moment adapters ship.
 export const SYNC_NOT_AVAILABLE_MESSAGE =
-  'Connector sync is not available yet — provider adapters are still in development. Your job is saved and will run automatically once they ship.';
+  'Connector sync is not available yet. Existing jobs are configuration only; no data is being synchronized.';
 
 // Periodic scan (server.ts scheduler). Intentionally a no-op until provider
 // adapters exist — see SYNC_NOT_AVAILABLE_MESSAGE. Jobs keep their schedules;
@@ -38,6 +38,21 @@ export async function processDueConnectorSyncJobs(_pool: Pool | null): Promise<v
 
 export function registerConnectorSyncRoutes({ requireAuth, pool }: Deps): Router {
   const router = express.Router();
+  router.get('/sync/capabilities', (req,res) => {
+    if (!requireAuth(req,res)) return;
+    return res.json({ available:false, adapters:[], reason:SYNC_NOT_AVAILABLE_MESSAGE });
+  });
+  router.post('/sync/jobs', (req,res) => {
+    if (!requireAuth(req,res)) return;
+    return res.status(501).json({ success:false,error:SYNC_NOT_AVAILABLE_MESSAGE });
+  });
+  router.patch('/sync/jobs/:id', (req,res,next) => {
+    if (req.body?.active === true) {
+      if (!requireAuth(req,res)) return;
+      return res.status(501).json({ success:false,error:SYNC_NOT_AVAILABLE_MESSAGE });
+    }
+    next();
+  });
 
   // ── List sync jobs ────────────────────────────────────────────────────────────
   router.get('/sync/jobs', async (req: Request, res: Response) => {

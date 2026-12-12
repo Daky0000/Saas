@@ -1,3 +1,6 @@
+import { pool as applicationPool } from '../db.ts';
+import { acceptOrganizationInvitation } from './planEntitlements.ts';
+import { CreditError } from './creditAccounting.ts';
 import express from 'express';
 import type { Router, Response } from 'express';
 import type { Request } from '../types/http.ts';
@@ -392,12 +395,7 @@ export function registerOrgRoutes(deps: OrgDeps): Router {
       if ((userRows[0] as any).email.toLowerCase() !== (inv.email as string).toLowerCase()) {
         return res.status(403).json({ success: false, error: `This invitation was sent to ${inv.email}` });
       }
-      await dbQuery(
-        `INSERT INTO organization_memberships (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-        [randomUUID(), inv.org_id, auth.userId, inv.role]
-      );
-      await dbQuery(`UPDATE organization_invitations SET accepted_at = NOW() WHERE token = $1`, [token]);
+      await acceptOrganizationInvitation(applicationPool, auth.userId, String(token));
       await dbQuery(
         `DELETE FROM notifications WHERE user_id = $1 AND type = 'team_invite' AND data->>'token' = $2`,
         [auth.userId, token]
@@ -415,7 +413,7 @@ export function registerOrgRoutes(deps: OrgDeps): Router {
       );
       res.json({ success: true, orgId: inv.org_id });
     } catch (e) {
-      res.status(500).json({ success: false, error: 'Failed to accept invitation' });
+      res.status(e instanceof CreditError ? e.status : 500).json({ success: false, error: e instanceof CreditError ? e.message : 'Failed to accept invitation' });
     }
   });
 

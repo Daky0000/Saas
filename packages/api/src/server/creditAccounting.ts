@@ -7,19 +7,38 @@ export class CreditError extends Error {
 }
 export const walletTable = (mode: CreditMode) => mode === 'live' ? 'user_credits' : 'paystack_sandbox_accounts';
 export async function creditAllowance(connection: Pool | PoolClient,userId: string) {
-  const { rows }=await connection.query(`SELECT lower(p.name) AS name FROM subscriptions s JOIN pricing_plans p ON p.id=s.plan_id
+  const { rows }=await connection.query(`SELECT lower(p.name) AS name, p.credits_per_month FROM subscriptions s JOIN pricing_plans p ON p.id=s.plan_id
     WHERE s.user_id=$1 AND s.status IN ('active','trialing') AND (s.current_period_end IS NULL OR s.current_period_end>NOW()) LIMIT 1`,[userId]);
+  const configured = rows[0]?.credits_per_month;
+  if (configured !== undefined && configured !== null && Number.isSafeInteger(Number(configured)) && Number(configured) >= 0) return Number(configured);
   const name=rows[0]?.name || 'free';
-  return name.includes('enterprise') || name.includes('os pro') ? 25000 : name.includes('agency') ? 6000 : name.includes('pro') ? 2000 : 100;
+  return name.includes('enterprise') || name.includes('os pro') ? 25000 : /agency|scale|business/.test(name) ? 6000 : /pro|growth/.test(name) ? 2000 : 100;
 }
 export async function transaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try { await client.query('BEGIN'); const result = await fn(client); await client.query('COMMIT'); return result; }
   catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 }
+/** Apply an upgrade immediately without duplicating the current month's allowance. */
+export async function reconcilePlanAllowance(client: PoolClient, userId: string, previousAllowance: number, allowDecrease = false) {
+  const allowance = await creditAllowance(client, userId);
+  const row = await lockWallet(client, userId, 'live', previousAllowance);
+  const grantedAllowance = Number(row.allowance_limit ?? previousAllowance);
+  const delta = row.reset_due
+    ? allowance - (Number(row.credits) - Number(row.purchased_credits))
+    : allowDecrease ? Math.max(-Math.max(0,Number(row.credits)-Number(row.purchased_credits)), allowance-grantedAllowance) : Math.max(0, allowance-grantedAllowance);
+  if (delta || row.reset_due) {
+    // Existing holds survive plan changes. Downgrades take effect at the next reset.
+    const total = Math.max(Number(row.reserved_credits), Number(row.credits) + delta);
+    await client.query(`UPDATE user_credits SET credits=$2,allowance_limit=$3,reset_date=CASE WHEN reset_date<=NOW()
+      THEN date_trunc('month',NOW())+INTERVAL '1 month' ELSE reset_date END WHERE user_id=$1`,
+      [userId,total,allowDecrease || row.reset_due ? allowance : Math.max(grantedAllowance,allowance)]);
+    await ledger(client, userId, 'live', total-Number(row.credits), total, 'plan_allowance_adjustment');
+  }
+}
 export async function lockWallet(client: PoolClient, userId: string, mode: CreditMode, allowance = 0) {
   const table = walletTable(mode);
-  const created=await client.query(`INSERT INTO ${table}(user_id,credits,reset_date) VALUES($1,$2,date_trunc('month',NOW())+INTERVAL '1 month') ON CONFLICT(user_id) DO NOTHING RETURNING user_id`, [userId, allowance]);
+  const created=await client.query(`INSERT INTO ${table}(user_id,credits,allowance_limit,reset_date) VALUES($1,$2,$2,date_trunc('month',NOW())+INTERVAL '1 month') ON CONFLICT(user_id) DO NOTHING RETURNING user_id`, [userId, allowance]);
   if(created.rowCount && allowance>0) await ledger(client,userId,mode,allowance,allowance,'monthly_allowance_grant');
   const { rows } = await client.query(`SELECT *,reset_date<=NOW() AS reset_due FROM ${table} WHERE user_id=$1 FOR UPDATE`, [userId]);
   return rows[0];
@@ -34,8 +53,8 @@ export async function account(pool: Pool, userId: string, allowance: number, mod
   return transaction(pool, async client => {
     let row = await lockWallet(client,userId,mode,allowance);
     if (row.reset_due) {
-      const total = Number(row.purchased_credits) + allowance;
-      await client.query(`UPDATE ${walletTable(mode)} SET credits=$2,reset_date=date_trunc('month',NOW())+INTERVAL '1 month' WHERE user_id=$1`, [userId,total]);
+      const total = Math.max(Number(row.reserved_credits), Number(row.purchased_credits) + allowance);
+      await client.query(`UPDATE ${walletTable(mode)} SET credits=$2,allowance_limit=$3,reset_date=date_trunc('month',NOW())+INTERVAL '1 month' WHERE user_id=$1`, [userId,total,allowance]);
       await ledger(client,userId,mode,total-Number(row.credits),total,'monthly_reset');
       row = (await client.query(`SELECT * FROM ${walletTable(mode)} WHERE user_id=$1`,[userId])).rows[0];
     }
@@ -73,6 +92,10 @@ export async function debitWithinTransaction(client: PoolClient, userId: string,
   if (!Number.isSafeInteger(quantity) || quantity < 1) throw new CreditError('Invalid credit quantity');
   {
     const row = await lockWallet(client,userId,mode);
+    if (typeof meta.idempotency_key === 'string') {
+      const prior = await client.query("SELECT delta FROM credit_events WHERE user_id=$1 AND mode=$2 AND meta->>'idempotency_key'=$3 LIMIT 1",[userId,mode,meta.idempotency_key]);
+      if (prior.rows.length) return Number(row.credits);
+    }
     if (row.spending_blocked) throw new CreditError('Credit account needs administrator review',403);
     if (Number(row.credits)-Number(row.reserved_credits)<quantity) throw new CreditError('Insufficient AI credits',402);
     let purchasedDebit = Math.max(0,quantity-(Number(row.credits)-Number(row.purchased_credits)));

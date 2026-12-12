@@ -92,6 +92,8 @@ const NUMBER_WORDS: Record<string, number> = {
 /** "Create 30 Instagram posts" → 30; "a week of posts" → 7; "a month" → 30. Undefined when not said. */
 export function requestedCount(text: string): number | undefined {
   const t = String(text || '').toLowerCase();
+  const daily=t.match(/\b(\d{1,3})\s+(?:[a-z-]+\s+){0,2}(?:posts?|pieces?|videos?|reels?)\s+(?:per\s+day|a\s+day|each\s+day|daily)\b/);
+  if(daily && requestedDays(t)) return Number(daily[1])*requestedDays(t)!;
   const m = t.match(/\b(\d{1,3}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fourteen|fifteen|twenty|twenty-five|thirty|forty|fifty|sixty)\s+(?:[a-z-]+\s+){0,3}?(?:posts?|pieces?|captions?|tweets?|carousels?|reels?|pins?|videos?)\b/);
   if (m) {
     const n = /^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS[m[1]];

@@ -1,3 +1,4 @@
+import { runMonitoredWorker, workerHealth } from './server/workerHealth.ts';
 import { buildCreditJobs } from './server/creditJobs.ts';
 import { processCampaignEmails } from './server/campaignEmailWorker.ts';
 import { processOutboundWebhookJobs } from './middleware/planQuotaMiddleware.ts';
@@ -197,7 +198,7 @@ async function runProductionReadinessChecks(): Promise<void> {
     logger.warn({ check: 'resend_webhook' }, 'launch_check: Resend is configured without a webhook signing secret — engagement events (opens/clicks/bounces) will be discarded');
   }
   if (process.env.ENABLE_TEST_USER_CREDITS === 'true') {
-    logger.warn({ check: 'test_credits' }, 'launch_check: ENABLE_TEST_USER_CREDITS is on — the "User One" account is granted 1,000,000 credits on every deploy');
+    logger.warn({ check: 'test_credits' }, 'launch_check: ENABLE_TEST_USER_CREDITS is on; test grants are blocked in production. Remove this development flag.');
   }
 }
 
@@ -347,7 +348,7 @@ app.get('/api/admin/overview', async (req: Request, res: Response) => {
   ] = await Promise.all([
     count(`SELECT COUNT(*) AS n FROM users`),
     count(`SELECT COUNT(*) AS n FROM users WHERE created_at >= NOW() - INTERVAL '7 days'`),
-    count(`SELECT COUNT(*) AS n FROM subscriptions WHERE status IN ('active','trialing')`),
+    count(`SELECT COUNT(*) AS n FROM subscriptions WHERE status IN ('active','trialing') AND (current_period_end IS NULL OR current_period_end>NOW())`),
     count(`SELECT COALESCE(SUM(total_cents),0) AS n FROM billing_invoices WHERE status='paid' AND paid_at >= NOW() - INTERVAL '30 days'`),
     count(`SELECT COALESCE(SUM(-delta),0) AS n FROM credit_ledger WHERE delta < 0 AND created_at >= NOW() - INTERVAL '7 days'`),
     count(`SELECT COUNT(*) AS n FROM publishing_logs WHERE status='published' AND created_at >= NOW() - INTERVAL '7 days'`),
@@ -360,10 +361,14 @@ app.get('/api/admin/overview', async (req: Request, res: Response) => {
   const resendConfigured = Boolean(resendCfg.apiKey || process.env.RESEND_API_KEY);
   const resendWebhookSecret = Boolean(resendCfg.webhookSecret || process.env.RESEND_WEBHOOK_SECRET);
 
+  const paymentSettings = await getPlatformConfig('paystack').catch(() => ({} as Record<string,string>));
+  const paymentConfig = await getPaystackConfig(getPlatformConfig).catch(() => null);
+  const liveCheckoutReady = paymentSettings._enabled !== 'false' && paymentConfig?.mode === 'live' &&
+    (paymentConfig.currency === 'USD' || Boolean(paymentSettings.fxRate || process.env.PAYSTACK_FX_RATE));
   const checks = [
     { id: 'db', label: 'Database connected', ok: dbReady, detail: dbReady ? 'Postgres ready' : String(dbInitError || 'not ready') },
     { id: 'sentry', label: 'Error monitoring (Sentry)', ok: sentryEnabled, detail: sentryEnabled ? 'SENTRY_DSN configured' : 'SENTRY_DSN not set — errors only reach logs' },
-    { id: 'paystack', label: 'Paystack configured', ok: Boolean(await getPaystackConfig(getPlatformConfig).catch(() => null)), detail: 'Configure test and live credentials in Payments' },
+    { id: 'paystack', label: 'Paystack live checkout configured', ok: liveCheckoutReady, detail: liveCheckoutReady ? 'Live credentials present; complete a verified checkout to confirm settlement' : 'Live mode, enabled checkout, credentials, and an explicit conversion rate are required' },
     { id: 'resend', label: 'Email sending (Resend)', ok: resendConfigured, detail: resendConfigured ? 'API key present' : 'No Resend key — campaigns and password resets disabled' },
     { id: 'resend_webhook', label: 'Resend webhook secret', ok: !resendConfigured || resendWebhookSecret, detail: !resendConfigured ? 'n/a until Resend is configured' : resendWebhookSecret ? 'Signed engagement events' : 'Missing — opens/clicks/bounces discarded in production' },
     { id: 'test_credits', label: 'Test-credit grant disabled', ok: process.env.ENABLE_TEST_USER_CREDITS !== 'true', detail: process.env.ENABLE_TEST_USER_CREDITS === 'true' ? 'ENABLE_TEST_USER_CREDITS is ON — turn off in production' : 'Off (production-safe)' },
@@ -373,6 +378,8 @@ app.get('/api/admin/overview', async (req: Request, res: Response) => {
     success: true,
     environment: config.nodeEnv,
     appUrl: config.appUrl,
+    workers: workerHealth(),
+    payments: { configured:Boolean(paymentConfig),mode:paymentConfig?.mode || null,enabled:paymentSettings._enabled !== 'false',liveCheckoutReady,settlementVerified:false },
     stats: {
       usersTotal, usersNew7d, subsActive,
       revenueCents30d, creditsSpent7d, postsPublished7d,
@@ -999,7 +1006,7 @@ const billingRouter = registerBillingRoutes({
 });
 app.use('/api/v1/billing', billingRouter);
 app.use('/api/billing', deprecatedApiPath('/api/v1/billing'), billingRouter);
-app.use('/api', registerAdminBillingRoutes({ requireAdmin, hasDatabase, dbQuery }));
+app.use('/api', registerAdminBillingRoutes({ requireAdmin, hasDatabase, dbQuery, pool }));
 
 // ── Memory + Agent Routes ───────────────────────────────────────────────────
 app.use('/api', registerMemoryAgentRoutes({ requireAuth, requireAdmin, dbQuery, hasDatabase, triggerAgentCompilation, createNotification, checkTaskActions, provisionUserAgents, AGENT_DEFS, getAIConfig, decryptAIKey }));
@@ -1115,39 +1122,39 @@ if (config.nodeEnv !== 'test') {
     logger.info({ port: PORT }, 'api_listening');
     const creditJobs=buildCreditJobs(pool,getPlatformConfig);
     let creditJobsRunning=false;
-    const processCredits=async()=>{ if(creditJobsRunning)return;creditJobsRunning=true;try{await creditJobs.run();}catch(err){logger.error({err},'credit_worker_failed');}finally{creditJobsRunning=false;} };
-    void processCredits();
-    setInterval(()=>void processCredits(),5*60_000);
-    const deliverHooks=() => processOutboundWebhookJobs(pool).catch(err=>logger.error({ err },'webhook_worker_failed'));
-    const deliverEmails=()=>processCampaignEmails(pool,getResendConfig).catch(err=>logger.error({ err },'campaign_email_worker_failed'));
-    void deliverEmails();
-    setInterval(()=>void deliverEmails(),60_000);
-    void deliverHooks();
-    setInterval(() => void deliverHooks(),60_000);
+    const processCredits=async()=>{ if(creditJobsRunning)return;creditJobsRunning=true;try{await creditJobs.run();}finally{creditJobsRunning=false;} };
+    void runMonitoredWorker('processCredits', async () => processCredits());
+    setInterval(() => void runMonitoredWorker('processCredits', async () => processCredits()), 5*60_000);
+    const deliverHooks=() => processOutboundWebhookJobs(pool);
+    const deliverEmails=()=>processCampaignEmails(pool,getResendConfig);
+    void runMonitoredWorker('deliverEmails', async () => deliverEmails());
+    setInterval(() => void runMonitoredWorker('deliverEmails', async () => deliverEmails()), 60_000);
+    void runMonitoredWorker('deliverHooks', async () => deliverHooks());
+    setInterval(() => void runMonitoredWorker('deliverHooks', async () => deliverHooks()), 60_000);
     // Run due-date alerts immediately, then every hour
-    void runDueDateAlerts();
-    setInterval(() => void runDueDateAlerts(), 60 * 60 * 1000);
-    // Run scheduled agent auto-runs every hour
-    void runScheduledAgents();
-    setInterval(() => void runScheduledAgents(), 60 * 60 * 1000);
+    void runMonitoredWorker('runDueDateAlerts', async () => runDueDateAlerts());
+    setInterval(() => void runMonitoredWorker('runDueDateAlerts', async () => runDueDateAlerts()), 60 * 60 * 1000);
+    // Poll durable UTC agent schedules every minute
+    void runMonitoredWorker('scheduled_agents', runScheduledAgents);
+    setInterval(() => void runMonitoredWorker('scheduled_agents', runScheduledAgents), 60_000);
     // The performance director reviews each active team's strategy once a day
     // (checked hourly), five minutes after boot so startup stays light.
     setTimeout(() => void runDirectorCycle(runAgentForUser), 5 * 60 * 1000);
-    setInterval(() => void runDirectorCycle(runAgentForUser), 60 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('runDirectorCycle', async () => runDirectorCycle(runAgentForUser)), 60 * 60 * 1000);
     // Regular weekly post performance scan across all platforms
     setTimeout(() => void runWeeklyPostScans(), 10 * 60 * 1000);
-    setInterval(() => void runWeeklyPostScans(), 6 * 60 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('runWeeklyPostScans', async () => runWeeklyPostScans()), 6 * 60 * 60 * 1000);
     // Run autonomous multi-agent schedules & handoffs every 10 minutes
-    void runDueAgentSchedules(pool);
-    setInterval(() => void runDueAgentSchedules(pool), 10 * 60 * 1000);
+    void runMonitoredWorker('runDueAgentSchedules', async () => runDueAgentSchedules(pool));
+    setInterval(() => void runMonitoredWorker('runDueAgentSchedules', async () => runDueAgentSchedules(pool)), 10 * 60 * 1000);
     // Keep media out of the database: move files to R2 once it is configured,
     // and remove database copies nothing needs any more (every 30 minutes).
     setTimeout(() => void runMediaMaintenance(), 3 * 60 * 1000);
-    setInterval(() => void runMediaMaintenance(), 30 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('runMediaMaintenance', async () => runMediaMaintenance()), 30 * 60 * 1000);
     // Publish due scheduled posts every 2 minutes
     const schedulerDeps = { queueSocialAutomationForPublishedPost: distModule.queueSocialAutomationForPublishedPost, fireWorkflowTriggers };
-    void publishDuePosts(schedulerDeps);
-    setInterval(() => void publishDuePosts(schedulerDeps), 2 * 60 * 1000);
+    void runMonitoredWorker('publishDuePosts', async () => publishDuePosts(schedulerDeps));
+    setInterval(() => void runMonitoredWorker('publishDuePosts', async () => publishDuePosts(schedulerDeps)), 2 * 60 * 1000);
 
     // Autopilot publishing: leased (FOR UPDATE SKIP LOCKED) state machine, run
     // every 30 s. Instagram goes through staged containers; other channels are
@@ -1166,8 +1173,8 @@ if (config.nodeEnv !== 'test') {
         workerId: autopilotWorkerId,
       }).catch((err) => logger.error({ err }, 'autopilot_publishing_worker_failed'));
 
-    void runAutopilotPublishing();
-    setInterval(() => void runAutopilotPublishing(), 30 * 1000);
+    void runMonitoredWorker('runAutopilotPublishing', async () => runAutopilotPublishing());
+    setInterval(() => void runMonitoredWorker('runAutopilotPublishing', async () => runAutopilotPublishing()), 30 * 1000);
 
     // Jobs that crashed mid-generation: release holds that never reached a
     // provider; flag submitted ones for reconciliation. Expired demo assets go too.
@@ -1181,11 +1188,11 @@ if (config.nodeEnv !== 'test') {
         .catch((err) => logger.error({ err }, 'autopilot_asset_sweep_failed'));
     };
     setTimeout(() => void runAutopilotSweeps(), 2 * 60 * 1000);
-    setInterval(() => void runAutopilotSweeps(), 10 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('runAutopilotSweeps', async () => runAutopilotSweeps()), 10 * 60 * 1000);
 
     // Fire task reminders every 2 minutes
-    void runTaskReminders();
-    setInterval(() => void runTaskReminders(), 2 * 60 * 1000);
+    void runMonitoredWorker('runTaskReminders', async () => runTaskReminders());
+    setInterval(() => void runMonitoredWorker('runTaskReminders', async () => runTaskReminders()), 2 * 60 * 1000);
 
     // Run due automation continuations (delay steps) every 2 minutes
     void automationEngine.processDueAutomationJobs();
@@ -1193,31 +1200,31 @@ if (config.nodeEnv !== 'test') {
 
     // Re-read every DakyX-linked person's grants, for any event the OS never delivered
     const reconcileDakyx = () => reconcileDakyxGrants({ dbQuery, appUrl: config.appUrl }).catch(err => logger.error({ err }, 'dakyx_reconcile_failed'));
-    void reconcileDakyx();
-    setInterval(() => void reconcileDakyx(), 60 * 60 * 1000);
+    void runMonitoredWorker('reconcileDakyx', async () => reconcileDakyx());
+    setInterval(() => void runMonitoredWorker('reconcileDakyx', async () => reconcileDakyx()), 60 * 60 * 1000);
 
     // Run due connector sync jobs (hourly/6h/daily/weekly schedules) every 5 minutes
-    void processDueConnectorSyncJobs(pool);
-    setInterval(() => void processDueConnectorSyncJobs(pool), 5 * 60 * 1000);
+    void runMonitoredWorker('processDueConnectorSyncJobs', async () => processDueConnectorSyncJobs(pool));
+    setInterval(() => void runMonitoredWorker('processDueConnectorSyncJobs', async () => processDueConnectorSyncJobs(pool)), 5 * 60 * 1000);
 
     // Periodic integration scans. First run is delayed so a deploy/restart
     // doesn't immediately hammer external APIs; then every 6 hours.
     const runAnalyticsAutoSync = buildAnalyticsAutoSync({ requireAuth, pool, decryptIntegrationSecret, getPublishableSocialConnection, getPlatformConfig });
     const runGmailAutoSync = buildGmailAutoSync({ pool, getPlatformConfig, encryptIntegrationSecret, decryptIntegrationSecret });
     setTimeout(() => void runAnalyticsAutoSync(), 10 * 60 * 1000);
-    setInterval(() => void runAnalyticsAutoSync(), 6 * 60 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('runAnalyticsAutoSync', async () => runAnalyticsAutoSync()), 6 * 60 * 60 * 1000);
     setTimeout(() => void runGmailAutoSync(), 15 * 60 * 1000);
-    setInterval(() => void runGmailAutoSync(), 6 * 60 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('runGmailAutoSync', async () => runGmailAutoSync()), 6 * 60 * 60 * 1000);
 
     // Recompile agent skill briefs for users whose memories/brand changed
     // since the last compile — keeps the 14 agents in sync with
     // personalization edits. Daily, first run 20 minutes after boot.
     setTimeout(() => void processStaleAgentCompilations(pool, triggerAgentCompilation), 20 * 60 * 1000);
-    setInterval(() => void processStaleAgentCompilations(pool, triggerAgentCompilation), 24 * 60 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('processStaleAgentCompilations', async () => processStaleAgentCompilations(pool, triggerAgentCompilation)), 24 * 60 * 60 * 1000);
 
     // Pull fresh media from enabled MCP servers (MeiGen gallery) every 6 hours.
     setTimeout(() => void processMcpMediaSync(pool, decryptIntegrationSecret), 5 * 60 * 1000);
-    setInterval(() => void processMcpMediaSync(pool, decryptIntegrationSecret), 6 * 60 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('processMcpMediaSync', async () => processMcpMediaSync(pool, decryptIntegrationSecret)), 6 * 60 * 60 * 1000);
 
     // Run due auto-content plans every 2 minutes, so a 20/day plan (a slot every
     // 72 minutes) runs close to its slot. Ticks never overlap.
@@ -1225,36 +1232,36 @@ if (config.nodeEnv !== 'test') {
     setInterval(() => void contentPlanEngine.processDueContentPlans(), 2 * 60 * 1000);
     // AI monitoring: error-rate, latency and spend alerts from the call traces;
     // plus housekeeping for the response cache, checkpoints and old traces.
-    setInterval(() => void runAIMonitor().catch((err) => logger.warn({ err }, 'ai_monitor_failed')), 5 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('runAIMonitor', async () => runAIMonitor().catch((err) => logger.warn({ err }, 'ai_monitor_failed'))), 5 * 60 * 1000);
     const aiHousekeeping = () => {
-      void pruneAIResponseCache();
-      void pruneCheckpoints(14);
-      void dbQuery(`DELETE FROM ai_call_traces WHERE created_at < NOW() - INTERVAL '90 days'`).catch(() => undefined);
+      void runMonitoredWorker('pruneAIResponseCache', async () => pruneAIResponseCache());
+      void runMonitoredWorker('pruneCheckpoints', async () => pruneCheckpoints(14));
+      void runMonitoredWorker('dbQuery', async () => dbQuery(`DELETE FROM ai_call_traces WHERE created_at < NOW() - INTERVAL '90 days'`).catch(() => undefined));
     };
     aiHousekeeping();
     // Which free NVIDIA models answer this account today: NVIDIA retires them without notice.
-    void refreshNvidiaModels();
-    setInterval(() => void refreshNvidiaModels(), 6 * 60 * 60 * 1000);
+    void runMonitoredWorker('refreshNvidiaModels', async () => refreshNvidiaModels());
+    setInterval(() => void runMonitoredWorker('refreshNvidiaModels', async () => refreshNvidiaModels()), 6 * 60 * 60 * 1000);
     setInterval(aiHousekeeping, 6 * 60 * 60 * 1000);
 
     // ── AI Sales OS ──
     // Analyse finished conversations every minute — a rep who just logged a
     // call expects the extracted record while they still have it in mind.
-    void salesEngine.processPendingAnalyses();
-    setInterval(() => void salesEngine.processPendingAnalyses(), 60 * 1000);
+    void runMonitoredWorker('sales_processPendingAnalyses', async () => salesEngine.processPendingAnalyses());
+    setInterval(() => void runMonitoredWorker('sales_processPendingAnalyses', async () => salesEngine.processPendingAnalyses()), 60 * 1000);
     // Turn due follow-up obligations into queued calls every 5 minutes.
-    void salesEngine.processDueFollowUps();
-    setInterval(() => void salesEngine.processDueFollowUps(), 5 * 60 * 1000);
+    void runMonitoredWorker('sales_processDueFollowUps', async () => salesEngine.processDueFollowUps());
+    setInterval(() => void runMonitoredWorker('sales_processDueFollowUps', async () => salesEngine.processDueFollowUps()), 5 * 60 * 1000);
     // Dial queued attempts every minute. Each one re-runs the compliance gate
     // before it dials — the queue is a plan, not a permission.
-    setInterval(() => void salesEngine.processDueCallAttempts(), 60 * 1000);
+    setInterval(() => void runMonitoredWorker('sales_processDueCallAttempts', async () => salesEngine.processDueCallAttempts()), 60 * 1000);
     // Recompute answer-rate priors. Delayed at boot so a restart doesn't run a
     // full-table aggregate while everything else is warming up.
-    setTimeout(() => void salesEngine.rollupCallStats(), 25 * 60 * 1000);
-    setInterval(() => void salesEngine.rollupCallStats(), 6 * 60 * 60 * 1000);
+    setTimeout(() => void runMonitoredWorker('sales_rollupCallStats', async () => salesEngine.rollupCallStats()), 25 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('sales_rollupCallStats', async () => salesEngine.rollupCallStats()), 6 * 60 * 60 * 1000);
     // Weekly pattern mining. Proposals only — nothing is applied without a human.
-    setTimeout(() => void salesEngine.runWeeklyInsights(), 45 * 60 * 1000);
-    setInterval(() => void salesEngine.runWeeklyInsights(), 7 * 24 * 60 * 60 * 1000);
+    setTimeout(() => void runMonitoredWorker('sales_runWeeklyInsights', async () => salesEngine.runWeeklyInsights()), 45 * 60 * 1000);
+    setInterval(() => void runMonitoredWorker('sales_runWeeklyInsights', async () => salesEngine.runWeeklyInsights()), 7 * 24 * 60 * 60 * 1000);
   });
   process.once('SIGTERM', () => {
     httpServer.close(() => { void pool.end().finally(() => process.exit(0)); });

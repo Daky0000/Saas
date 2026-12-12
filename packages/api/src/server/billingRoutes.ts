@@ -7,6 +7,8 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { logger } from '../logger.ts';
 import { validateBody } from '../middleware/validate.ts';
+import { transaction, creditAllowance, reconcilePlanAllowance } from './creditAccounting.ts';
+import { planEntitlements } from './planEntitlements.ts';
 
 const checkoutSchema = z.object({
   planId: z.string().min(1, 'planId is required'),
@@ -15,6 +17,7 @@ const checkoutSchema = z.object({
 
 const adminPlanSchema = z.object({
   planId: z.string().min(1).nullish(),
+  durationDays: z.number().int().min(1).max(366).optional(),
 }).passthrough();
 
 type AuthResult = { userId: string; email?: string; role?: string } | null;
@@ -72,11 +75,11 @@ export function registerBillingRoutes({
       const freePlan = (!entitled ? (await dbQuery("SELECT * FROM pricing_plans WHERE LOWER(name)='free' AND is_active=true LIMIT 1")).rows[0] : null) as any;
 
       const { rows: usageRows } = await dbQuery(
-        `SELECT COUNT(*)::int AS posts_this_period FROM publishing_logs WHERE user_id=$1 AND status='published' AND created_at >= date_trunc('month', NOW())`,
+        `SELECT COUNT(*)::int AS posts_this_period FROM publishing_quota_usage WHERE user_id=$1 AND status<>'failed' AND period_start=date_trunc('month',NOW())::date`,
         [auth.userId],
-      ).catch(() => ({ rows: [{ posts_this_period: 0 }] }));
+      );
 
-      const postLimit = entitled ? sub.post_limit : freePlan?.post_limit ?? null;
+      const postLimit = (await planEntitlements(pool, auth.userId)).posts;
       const usage = {
         posts_this_period: (usageRows as any[])[0]?.posts_this_period ?? 0,
         posts_limit: postLimit,
@@ -151,7 +154,7 @@ export function registerBillingRoutes({
     router.post(`/${route}`, async (req,res) => {
       const user = requireAuth(req,res); if (!user) return;
       if (!hasDatabase()) return res.status(503).json({ success: false,error: 'Database unavailable' });
-      const result = await dbQuery("UPDATE subscriptions SET cancel_at_period_end=$2,updated_at=NOW() WHERE user_id=$1 AND status='active' AND current_period_end>NOW() RETURNING id", [user.userId,canceled]);
+      const result = await dbQuery("UPDATE subscriptions SET cancel_at_period_end=$2,canceled_at=CASE WHEN $2 THEN NOW() ELSE NULL END,updated_at=NOW() WHERE user_id=$1 AND status='active' AND current_period_end>NOW() RETURNING id", [user.userId,canceled]);
       if (!result.rows.length) return res.status(404).json({ success: false,error: 'No active paid period found' });
       return res.json({ success: true });
     });
@@ -164,9 +167,10 @@ type AdminBillingDeps = {
   requireAdmin: RequireAdminFn;
   hasDatabase: () => boolean;
   dbQuery: DbQueryFn;
+  pool: Pool;
 };
 
-export function registerAdminBillingRoutes({ requireAdmin, hasDatabase, dbQuery }: AdminBillingDeps): Router {
+export function registerAdminBillingRoutes({ requireAdmin, hasDatabase, dbQuery, pool }: AdminBillingDeps): Router {
   const router = express.Router();
 
   // GET /api/admin/billing/metrics — MRR, ARR, customer counts
@@ -178,13 +182,13 @@ export function registerAdminBillingRoutes({ requireAdmin, hasDatabase, dbQuery 
       const { rows: subStats } = await dbQuery(`
         SELECT
           COUNT(*)::int AS total_subscriptions,
-          COUNT(*) FILTER (WHERE s.status = 'active')::int AS active_subscriptions,
+          COUNT(*) FILTER (WHERE s.status = 'active' AND (s.current_period_end IS NULL OR s.current_period_end>NOW()))::int AS active_subscriptions,
           COUNT(*) FILTER (WHERE s.status = 'past_due')::int AS past_due_subscriptions,
           COUNT(*) FILTER (WHERE s.status = 'canceled')::int AS canceled_subscriptions,
           COUNT(*) FILTER (WHERE s.created_at >= date_trunc('month', NOW()))::int AS new_this_month,
-          COUNT(*) FILTER (WHERE s.status = 'canceled' AND s.canceled_at >= date_trunc('month', NOW()))::int AS canceled_this_month,
-          SUM(p.price) FILTER (WHERE s.status = 'active' AND p.billing_period = 'monthly') AS monthly_revenue,
-          SUM(p.price / 12) FILTER (WHERE s.status = 'active' AND p.billing_period = 'yearly') AS yearly_revenue_monthly
+          COUNT(*) FILTER (WHERE (s.status = 'canceled' OR s.cancel_at_period_end) AND s.canceled_at >= date_trunc('month', NOW()))::int AS canceled_this_month,
+          SUM(p.price) FILTER (WHERE s.status = 'active' AND (s.current_period_end IS NULL OR s.current_period_end>NOW()) AND p.billing_period = 'monthly') AS monthly_revenue,
+          SUM(p.price / 12) FILTER (WHERE s.status = 'active' AND (s.current_period_end IS NULL OR s.current_period_end>NOW()) AND p.billing_period = 'yearly') AS yearly_revenue_monthly
         FROM subscriptions s
         LEFT JOIN pricing_plans p ON p.id = s.plan_id
       `);
@@ -195,7 +199,7 @@ export function registerAdminBillingRoutes({ requireAdmin, hasDatabase, dbQuery 
           SUM(CASE WHEN p.billing_period='monthly' THEN p.price WHEN p.billing_period='yearly' THEN p.price/12 ELSE 0 END) AS mrr_contribution
         FROM subscriptions s
         JOIN pricing_plans p ON p.id = s.plan_id
-        WHERE s.status = 'active'
+        WHERE s.status = 'active' AND (s.current_period_end IS NULL OR s.current_period_end>NOW())
         GROUP BY p.id, p.name, p.price, p.billing_period
         ORDER BY mrr_contribution DESC NULLS LAST
       `);
@@ -274,21 +278,32 @@ export function registerAdminBillingRoutes({ requireAdmin, hasDatabase, dbQuery 
     if (!admin) return;
     if (!hasDatabase()) return res.status(503).json({ success: false, error: 'Database unavailable' });
     const { userId } = req.params;
-    const { planId } = req.body as { planId: string | null };
+    const { planId, durationDays } = req.body as { planId: string | null; durationDays?: number };
     try {
-      await dbQuery(`UPDATE users SET plan_id=$1 WHERE id=$2`, [planId || null, userId]);
-      if (planId) {
-        await dbQuery(
-          `INSERT INTO subscriptions (id, user_id, plan_id, status, updated_at) VALUES ($1,$2,$3,'active',NOW())
-           ON CONFLICT (user_id) DO UPDATE SET plan_id=EXCLUDED.plan_id, status='active', updated_at=NOW()`,
-          [randomUUID(), userId, planId]
-        );
-      } else {
-        await dbQuery(`UPDATE subscriptions SET status='canceled', canceled_at=NOW(), updated_at=NOW() WHERE user_id=$1`, [userId]);
-      }
+      await transaction(pool, async client => {
+        const user = await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [userId]);
+        if (!user.rows.length) throw new PaymentError('User not found', 404);
+        const previousAllowance = await creditAllowance(client, String(userId));
+        if (planId) {
+          const plan = (await client.query('SELECT billing_period FROM pricing_plans WHERE id=$1 AND is_active=true', [planId])).rows[0];
+          if (!plan) throw new PaymentError('Plan not found', 404);
+          const duration = durationDays ? `${durationDays} days` : plan.billing_period === 'yearly' ? '1 year' : '1 month';
+          await client.query(`INSERT INTO subscriptions(id,user_id,plan_id,status,current_period_start,current_period_end,updated_at)
+            VALUES($1,$2,$3,'active',NOW(),NOW()+$4::interval,NOW())
+            ON CONFLICT(user_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,status='active',current_period_start=NOW(),
+              current_period_end=EXCLUDED.current_period_end,cancel_at_period_end=false,canceled_at=NULL,payment_reference=NULL,updated_at=NOW()`,
+            [randomUUID(), userId, planId, duration]);
+        } else {
+          await client.query("UPDATE subscriptions SET status='canceled',current_period_end=NOW(),canceled_at=NOW(),updated_at=NOW() WHERE user_id=$1", [userId]);
+        }
+        await client.query('UPDATE users SET plan_id=$1 WHERE id=$2', [planId || null, userId]);
+        await reconcilePlanAllowance(client, String(userId), previousAllowance);
+        await client.query("INSERT INTO audit_logs(id,user_id,action,changes) VALUES($1,$2,'admin_plan_changed',$3::jsonb)",
+          [randomUUID(), admin.userId, JSON.stringify({ userId, planId: planId || null, durationDays: durationDays || null })]);
+      });
       res.json({ success: true });
     } catch (e) {
-      res.status(500).json({ success: false, error: 'Failed to update plan' });
+      res.status(e instanceof PaymentError ? e.status : 500).json({ success: false, error: e instanceof PaymentError ? e.message : 'Failed to update plan' });
     }
   });
 

@@ -7,6 +7,7 @@ import { creditCatalog, creditFeature } from './creditCatalog.ts';
 import { applyRefund } from './creditRefunds.ts';
 import { decryptIntegrationSecret } from '../integration-helpers.ts';
 import { logger } from '../logger.ts';
+import { recoverPreparedAIReservations } from './aiCreditReservations.ts';
 
 type Http = Pick<typeof axios,'get'|'post'>;
 export { creditAllowance } from './creditAccounting.ts';
@@ -25,6 +26,19 @@ export function buildCreditJobs(pool: Pool,read: ConfigReader,http: Http=axios) 
     const result=await http.get('https://api.paystack.co/refund',{ ...requestOptions(cfg.secretKey),params:{ transaction:order.provider_transaction_id,perPage:100 } });
     if(!result.data?.status || !Array.isArray(result.data.data)) throw new CreditError('Refund verification unavailable',502);
     const refunds=result.data.data.filter((r:any)=>String(r.transaction?.id || r.transaction)===String(order.provider_transaction_id) && r.domain===mode && r.currency===order.currency);
+    if (order.kind === 'plan' && refunds.length) {
+      const processed = refunds.filter((r:any)=>r.status==='processed').reduce((sum:number,r:any)=>sum+Number(r.amount),0);
+      if (processed >= Number(order.amount_subunits)) {
+        await applyRefund(pool,reference,mode,'processed',String(refunds.find((r:any)=>r.status==='processed').id),true);
+        return refunds.length;
+      }
+      if (refunds.some((r:any)=>Number(r.amount)!==Number(order.amount_subunits))) {
+        await applyRefund(pool,reference,mode,'needs-attention',String(refunds[0].id),true);
+        await pool.query(`INSERT INTO credit_incidents(id,user_id,mode,reference,reason) VALUES($1,$2,$3,$4,'Partial plan refund requires entitlement review')
+          ON CONFLICT(mode,reference,reason) DO NOTHING`,[randomUUID(),order.user_id,mode,reference]);
+        return refunds.length;
+      }
+    }
     for(const refund of refunds) {
       const internal=(await pool.query('SELECT admin_id FROM credit_refunds WHERE order_reference=$1',[reference])).rows[0]?.admin_id;
       await applyRefund(pool,reference,mode,Number(refund.amount)===Number(order.amount_subunits) ? refund.status : 'dispute',String(refund.id),!internal);
@@ -37,7 +51,7 @@ export function buildCreditJobs(pool: Pool,read: ConfigReader,http: Http=axios) 
     const refund=claim.rows[0]; const order=await payments.orderByReference(reference);
     try {
       const cfg=await getPaystackConfig(read,order.mode); if(!cfg) throw new CreditError('Refund credentials unavailable',503);
-      const result=await http.post('https://api.paystack.co/refund',{ transaction:order.provider_transaction_id,amount:order.amount_subunits,currency:order.currency,merchant_note:refund.reason },requestOptions(cfg.secretKey));
+      const result=await http.post('https://api.paystack.co/refund',{ transaction:order.provider_transaction_id,reference:`refund-${refund.id}`,amount:order.amount_subunits,currency:order.currency,merchant_note:refund.reason },requestOptions(cfg.secretKey));
       if(!result.data?.status || !result.data?.data?.id) throw new CreditError('Refund submission needs reconciliation',502);
       await pool.query("UPDATE credit_refunds SET provider_refund_id=$2,status='pending',updated_at=NOW() WHERE order_reference=$1 AND status='submitting'",[reference,String(result.data.data.id)]);
       await reconcileRefund(reference,order.mode);
@@ -157,6 +171,7 @@ export function buildCreditJobs(pool: Pool,read: ConfigReader,http: Http=axios) 
     }
   }
   async function run() {
+    await recoverPreparedAIReservations(pool);
     await events(); await reconcile(); await sweep(); await recharge();
     await pool.query(`WITH wallets AS (
       SELECT user_id,'live' AS mode,credits,purchased_credits FROM user_credits

@@ -1,3 +1,5 @@
+import VisualMemoryPanel from '../components/VisualMemoryPanel';
+import PreferenceMemoryPanel from '../components/PreferenceMemoryPanel';
 import { useEffect, useRef, useState } from 'react';
 import {
   Brain,
@@ -564,7 +566,7 @@ function ImagesSection() {
 }
 
 export default function Memory() {
-  const [activeTab, setActiveTab] = useState<'about' | 'images'>('about');
+  const [activeTab, setActiveTab] = useState<'about' | 'images' | 'preferences'>('about');
   const [memories, setMemories] = useState<MemoryField[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -676,6 +678,7 @@ export default function Memory() {
       <div className="flex gap-1 rounded-xl border border-gray-200 bg-gray-50 p-1 w-fit">
         {([
           { id: 'about' as const, label: 'About you', icon: <Brain size={13} /> },
+          { id: 'preferences' as const, label: 'Preferences', icon: <Brain size={13} /> },
           { id: 'images' as const, label: 'Images', icon: <Heart size={13} /> },
         ]).map((t) => (
           <button
@@ -695,7 +698,8 @@ export default function Memory() {
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
       )}
 
-      {activeTab === 'images' && <ImagesSection />}
+      {activeTab === 'images' && <><VisualMemoryPanel /><ImagesSection /></>}
+      {activeTab === 'preferences' && <PreferenceMemoryPanel />}
 
       {activeTab === 'about' && <>
       {/* Full scraped memory — pinned at top */}

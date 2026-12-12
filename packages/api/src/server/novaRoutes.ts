@@ -1,3 +1,5 @@
+import { runScheduledAgentJobs } from './scheduledAgentJobs.ts';
+import { reserveAICredits, submitAIReservation, settleAIReservation, failAIReservation, isDefinitiveProviderFailure, withPaidGeneration } from './aiCreditReservations.ts';
 import { Router, type Response } from 'express';
 import type { Request } from '../types/http.ts';
 import Anthropic from '@anthropic-ai/sdk';
@@ -37,10 +39,11 @@ import {
   freeFirst,
   isPaidKey,
   NVIDIA_FREE_ONLY,
+  computeAICostUsd,
+  creditsForCostUsd,
 } from '../ai-helpers.ts';
 import { generationLimiter } from '../middleware/rateLimiter.ts';
 import { triggerAgentCompilation } from '../agent-helpers.ts';
-import { generateLuxuryBrandPosterDataUrl } from './dakyworldOsRoutes.ts';
 import { invalidateSharedContext } from './agentSharedContext.ts';
 import { buildAgentBriefing, handOffApprovedWork, markInboxConsumed, postAgentMessage, renderBriefing } from './agentTeam/coordination.ts';
 import { sanitizeAgentMessages, type OutgoingAgentMessage } from './agentTeam/policy.ts';
@@ -931,7 +934,10 @@ If the user has no brand profile, return 1 proposal suggesting they complete the
     const [ctx, team] = await Promise.all([gatherUserContext(userId, agentKey), gatherTeamBriefing(userId, agentKey)]);
     if (Object.keys(team.briefing).length) ctx.team_briefing = team.briefing;
     const merged = extraContext ? { ...ctx, ...extraContext } : ctx;
-    const fallback = (): AgentTurn => ({ proposals: generateSmartFallbackProposals(agentKey, merged, extraInstruction), messages: [], inboxIds: [] });
+    const fallback = (): AgentTurn => {
+      if (process.env.NODE_ENV === 'production') throw new Error('Agent generation is unavailable. Check provider configuration and execution logs.');
+      return { proposals:generateSmartFallbackProposals(agentKey,merged,extraInstruction).map(p=>({ ...p,payload:{ ...p.payload,execution_mode:'demo' } })),messages:[],inboxIds:[] };
+    };
 
     const { provider, apiKey, model } = await resolveAgentAiKey();
     const effectiveKey = passedApiKey || apiKey;
@@ -1005,7 +1011,10 @@ If the user has no brand profile, return 1 proposal suggesting they complete the
             { userId, feature: `agent_${agentKey}`, skipFree: true });
         }
         const client = new Anthropic({ apiKey: effectiveKey });
+        const maximum = Math.max(1, creditsForCostUsd(computeAICostUsd(effectiveModel,Buffer.byteLength(systemPrompt+userMessage,'utf8')+1024,1200)));
+        const reservationId = await reserveAICredits(pool!,userId,maximum,`agent_${agentKey}`);
         try {
+          await submitAIReservation(pool!,reservationId);
           const aiRes = await client.messages.create({
             model: effectiveModel,
             max_tokens: 1200,
@@ -1013,13 +1022,15 @@ If the user has no brand profile, return 1 proposal suggesting they complete the
             output_config: { format: { type: 'json_schema', schema: proposalsSchema } },
             messages: [{ role: 'user', content: userMessage }],
           } as any);
-          void recordAIUsage({
-            userId, feature: `agent_${agentKey}`, provider: 'anthropic', model: effectiveModel,
+          await recordAIUsage({
+            reservationId, userId, feature: `agent_${agentKey}`, provider: 'anthropic', model: effectiveModel,
             inputTokens: aiRes.usage.input_tokens, outputTokens: aiRes.usage.output_tokens,
             cacheReadTokens: aiRes.usage.cache_read_input_tokens ?? 0,
           });
           return aiRes.content[0]?.type === 'text' ? aiRes.content[0].text : '';
         } catch (_structuredErr) {
+          await failAIReservation(pool!,reservationId,_structuredErr,isDefinitiveProviderFailure(_structuredErr));
+          if (!isDefinitiveProviderFailure(_structuredErr)) throw _structuredErr;
           return callAINonStreaming('anthropic', effectiveKey, effectiveModel, systemPrompt, userMessage, 1000,
             { userId, feature: `agent_${agentKey}`, skipFree: true });
         }
@@ -1085,7 +1096,7 @@ If the user has no brand profile, return 1 proposal suggesting they complete the
       await dbQuery(
         `INSERT INTO user_agent_tasks (user_id, agent_key, task_type, title, body, payload) VALUES ($1,$2,$3,$4,$5,$6)`,
         [userId, agentKey, p.task_type ?? 'proposal', String(p.title).slice(0, 80), String(p.body ?? '').slice(0, 400), JSON.stringify(p.payload ?? {})],
-      ).catch(() => {});
+      );
       created++;
     }
     return created;
@@ -1121,39 +1132,13 @@ If the user has no brand profile, return 1 proposal suggesting they complete the
 
   async function runScheduledAgents(): Promise<void> {
     if (!pool) return;
-    try {
-      const now = new Date();
-      const currentHour = now.getUTCHours();
-      const currentDay  = now.getUTCDay();
-      const { rows } = await dbQuery(
-        `SELECT * FROM user_agent_schedules
-         WHERE enabled = true AND frequency != 'off'
-         AND (
-           (frequency = 'daily' AND run_hour = $1
-            AND (last_scheduled_run_at IS NULL OR last_scheduled_run_at < NOW() - INTERVAL '23 hours'))
-           OR
-           (frequency = 'weekly' AND run_hour = $1 AND run_day = $2
-            AND (last_scheduled_run_at IS NULL OR last_scheduled_run_at < NOW() - INTERVAL '6 days'))
-         )`,
-        [currentHour, currentDay],
-      );
-      // Same provider resolution as manual runs, so Gemini-only setups run too.
-      const { apiKey } = await resolveAgentAiKey();
-      if (!apiKey) return;
-      for (const sched of rows as any[]) {
-        try {
-          // Skip users with an empty credit balance, but still advance the
-          // schedule so we don't retry them every hourly tick.
-          if (!(await hasAICredits(sched.user_id))) {
-            await dbQuery(`UPDATE user_agent_schedules SET last_scheduled_run_at = NOW(), updated_at = NOW() WHERE id = $1`, [sched.id]);
-            continue;
-          }
-          const turn = await callAgentAndParse(sched.user_id, sched.agent_key);
-          await completeAgentTurn(sched.user_id, sched.agent_key, turn);
-          await dbQuery(`UPDATE user_agent_schedules SET last_scheduled_run_at = NOW(), updated_at = NOW() WHERE id = $1`, [sched.id]);
-        } catch (_err) { /* skip failing agent */ }
-      }
-    } catch (_err) { /* non-fatal */ }
+    const { apiKey } = await resolveAgentAiKey();
+    if (!apiKey) throw new Error('Scheduled agents require an AI provider');
+    await runScheduledAgentJobs(pool, async (userId, agentKey) => {
+      if (!(await hasAICredits(userId))) throw new Error('Insufficient AI credits for scheduled agent');
+      const turn = await callAgentAndParse(userId, agentKey);
+      await completeAgentTurn(userId, agentKey, turn);
+    });
   }
 
   const router = Router();
@@ -1880,6 +1865,10 @@ ${teamState}` : ''}`;
     if (!hasDatabase()) return res.status(503).json({ success: false, error: 'Database unavailable' });
     if (!AGENT_DEFS[req.params.key]) return res.status(400).json({ success: false, error: 'Unknown agent' });
     const { frequency = 'off', run_hour = 9, run_day = 1, enabled = false } = req.body as Record<string, any>;
+    if (!['off','daily','weekly'].includes(frequency) || !Number.isInteger(run_hour) || run_hour<0 || run_hour>23 ||
+        !Number.isInteger(run_day) || run_day<0 || run_day>6 || typeof enabled!=='boolean') {
+      return res.status(400).json({ success: false, error: 'Choose a valid frequency, UTC hour (0–23), weekday (0–6), and enabled flag.' });
+    }
     try {
       const { rows } = await dbQuery(
         `INSERT INTO user_agent_schedules (user_id, agent_key, frequency, run_hour, run_day, enabled, updated_at)
@@ -2000,10 +1989,7 @@ ${teamState}` : ''}`;
         { system: 'You are Nova, the creative director on a marketing team.', user: prompt, maxTokens, job: 'text', userId: auth.userId, feature },
         !apiKey ? null : aiCfg.provider === 'google'
           ? () => callAINonStreaming('google', apiKey, resolveGeminiModel(aiCfg.model), 'You are Nova, the creative director on a marketing team.', prompt, maxTokens, { userId: auth.userId, feature, skipFree: true })
-          : async () => {
-            const r = await new Anthropic({ apiKey }).messages.create({ model: FAST_MODEL, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] });
-            return r.content[0]?.type === 'text' ? r.content[0].text : '';
-          },
+          : () => callAINonStreaming('anthropic', apiKey, FAST_MODEL, 'You are Nova, the creative director on a marketing team.', prompt, maxTokens, { userId:auth.userId, feature, skipFree:true }),
       );
       const stepResults: Record<string, any> = {};
 
@@ -2064,14 +2050,14 @@ ${teamState}` : ''}`;
             let imageUrl: string | null = null;
             let imageUrls: string[] = [];
             try {
-              const genResult = await magnificGenerateImage(
+              const genResult = await withPaidGeneration(pool!, auth.userId, MAGNIFIC_IMAGE_MODELS[finalModel]?.credits ?? 6, 'image_generate_magnific', () => magnificGenerateImage(
                 finalModel,
                 finalPrompt,
                 aspectRatio,
                 magnificApiKey,
                 (status) => send({ type: 'step_progress', step_id: step.id, message: `Magnific ${status}…` }),
                 { mode, resolution, tiles: step.params?.tiles, reference_images: step.params?.reference_images }
-              );
+              ));
               if (genResult.error) throw new Error(genResult.error);
               if (genResult.taskId) await dbQuery(`UPDATE magnific_generations SET task_id=$1, status='processing' WHERE id=$2`, [genResult.taskId, genId]).catch(() => undefined);
               imageUrl = genResult.url;
@@ -2082,7 +2068,6 @@ ${teamState}` : ''}`;
               send({ type: 'error', message: errMsg }); send({ type: 'done' }); return res.end();
             }
             await dbQuery(`UPDATE magnific_generations SET status='completed', result_url=$1, completed_at=NOW() WHERE id=$2`, [imageUrl, genId]).catch(() => undefined);
-            await chargeAICredits(auth.userId, MAGNIFIC_IMAGE_MODELS[finalModel]?.credits ?? 6, 'image_generate_magnific', { source: 'agent_workflow', gen_id: genId });
             stepResults[step.id] = { url: imageUrl, urls: imageUrls, gen_id: genId, model: finalModel, prompt: finalPrompt };
             send({ type: 'step_done', step_id: step.id });
             send({ type: 'image_ready', url: imageUrl, urls: imageUrls, model: finalModel, prompt: finalPrompt });
@@ -2090,11 +2075,11 @@ ${teamState}` : ''}`;
           } else if (step.tool === 'freepik_generate_image') {
             let freepikPrompt = description || 'professional brand design';
             let freepikModel = 'freepik-mystic';
-            const freepikCreditCost = FREEPIK_IMAGE_MODELS[freepikModel]?.credits ?? 5;
             for (const k of Object.keys(stepResults)) {
               const r = stepResults[k]?.result ?? stepResults[k]?.prompt ?? '';
               if (r) { const p = _extractJsonFromText(r); if (p?.prompt) { freepikPrompt = p.prompt; if (p.model && FREEPIK_IMAGE_MODELS[p.model]) freepikModel = p.model; break; } }
             }
+            const freepikCreditCost = FREEPIK_IMAGE_MODELS[freepikModel]?.credits ?? 5;
             const { rows: cRows } = await dbQuery(`SELECT credits FROM user_credits WHERE user_id = $1`, [auth.userId]).catch(() => ({ rows: [] as any[] }));
             const currentCredits = cRows[0]?.credits ?? 0;
             if (cRows.length > 0 && currentCredits < freepikCreditCost) { send({ type: 'error', message: `Insufficient credits (need ${freepikCreditCost}, have ${currentCredits}). Buy credits at /credits.` }); send({ type: 'done' }); return res.end(); }
@@ -2103,9 +2088,8 @@ ${teamState}` : ''}`;
             if (magnificApiKey) {
               send({ type: 'prompt_ready', prompt: freepikPrompt, model: 'magnific-one', has_memory: hasBrandMemory, needs_input: false });
               send({ type: 'step_progress', step_id: step.id, message: 'Submitting to Magnific One…' });
-              const magRes = await magnificOneGenerate({ prompt: freepikPrompt, mode: 'quality', resolution: '2k' }, magnificApiKey, (status) => send({ type: 'step_progress', step_id: step.id, message: `Magnific One: ${status}…` }));
+              const magRes = await withPaidGeneration(pool!, auth.userId, 6, 'image_generate_magnific_one', () => magnificOneGenerate({ prompt: freepikPrompt, mode: 'quality', resolution: '2k' }, magnificApiKey, (status) => send({ type: 'step_progress', step_id: step.id, message: `Magnific One: ${status}…` })));
               if (!magRes.error && magRes.url) {
-                await chargeAICredits(auth.userId, 6, 'image_generate_magnific_one', { source: 'agent_workflow' });
                 stepResults[step.id] = { url: magRes.url, urls: magRes.urls, model: 'magnific-one', prompt: freepikPrompt };
                 send({ type: 'step_done', step_id: step.id });
                 send({ type: 'image_ready', url: magRes.url, urls: magRes.urls, model: 'magnific-one', prompt: freepikPrompt });
@@ -2116,9 +2100,8 @@ ${teamState}` : ''}`;
             if (!freepikApiKey) { send({ type: 'error', message: 'Magnific / Freepik not configured — add API key in Admin → Magnific AI.' }); send({ type: 'done' }); return res.end(); }
             send({ type: 'prompt_ready', prompt: freepikPrompt, model: freepikModel, has_memory: hasBrandMemory, needs_input: false });
             send({ type: 'step_progress', step_id: step.id, message: 'Submitting to Freepik…' });
-            const freepikResult = await freepikGenerateImage(freepikModel, freepikPrompt, 'square_1_1', freepikApiKey, (status) => send({ type: 'step_progress', step_id: step.id, message: `Freepik: ${status}…` }));
+            const freepikResult = await withPaidGeneration(pool!, auth.userId, freepikCreditCost, 'image_generate_freepik', () => freepikGenerateImage(freepikModel, freepikPrompt, 'square_1_1', freepikApiKey, (status) => send({ type: 'step_progress', step_id: step.id, message: `Freepik: ${status}…` })));
             if (freepikResult.error) { send({ type: 'error', message: freepikResult.error }); send({ type: 'done' }); return res.end(); }
-            await chargeAICredits(auth.userId, freepikCreditCost, 'image_generate_freepik', { source: 'agent_workflow' });
             const freepikImageUrl = freepikResult.url!;
             stepResults[step.id] = { url: freepikImageUrl, model: freepikModel, prompt: freepikPrompt };
             send({ type: 'step_done', step_id: step.id });
@@ -2128,14 +2111,13 @@ ${teamState}` : ''}`;
             const magnificApiKey = await getMagnificApiKey(pool);
             if (!magnificApiKey) { send({ type: 'error', message: 'Magnific not configured in Admin.' }); send({ type: 'done' }); return res.end(); }
             const prevStep = Object.values(stepResults).reverse().find((r: any) => r?.url);
-            const editRes = await magnificEditImage({
+            const editRes = await withPaidGeneration(pool!, auth.userId, 5, 'image_edit_magnific', () => magnificEditImage({
               type: step.params?.type || 'upscale',
               image_url: step.params?.image_url || prevStep?.url,
               prompt: step.params?.prompt || description,
               scale_factor: step.params?.scale_factor || '2x',
-            }, magnificApiKey);
+            }, magnificApiKey));
             if (editRes.error || !editRes.url) { send({ type: 'error', message: editRes.error || 'Magnific edit failed' }); send({ type: 'done' }); return res.end(); }
-            await chargeAICredits(auth.userId, 5, 'image_edit_magnific', { source: 'agent_workflow' });
             stepResults[step.id] = { url: editRes.url, model: step.params?.type || 'upscale', prompt: description };
             send({ type: 'step_done', step_id: step.id });
             send({ type: 'image_ready', url: editRes.url, model: step.params?.type || 'upscale', prompt: description });
@@ -2154,20 +2136,16 @@ ${teamState}` : ''}`;
             if (vcRows.length > 0 && vcCredits < vidCreditCost) { send({ type: 'error', message: `Insufficient credits for video (need ${vidCreditCost}, have ${vcCredits}). Buy credits at /credits.` }); send({ type: 'done' }); return res.end(); }
             const vidApiKey = await getMagnificApiKey(pool);
             if (!vidApiKey) {
-              const fallbackVideoUrl = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4';
-              stepResults[step.id] = { url: fallbackVideoUrl, model: videoModel, prompt: videoPrompt };
-              send({ type: 'step_done', step_id: step.id });
-              send({ type: 'video_ready', url: fallbackVideoUrl, model: videoModel, prompt: videoPrompt });
+              throw new Error('Video generation is unavailable. Configure a video provider.');
             } else {
               send({ type: 'step_progress', step_id: step.id, message: `Submitting video to Magnific (${videoModel})…` });
               const prevImg = Object.values(stepResults).reverse().find((r: any) => r?.url && !String(r.url).endsWith('.mp4'))?.url;
-              const vidRes = await magnificGenerateVideo(
+              const vidRes = await withPaidGeneration(pool!, auth.userId, vidCreditCost, 'video_generate', () => magnificGenerateVideo(
                 { model: videoModel, prompt: videoPrompt, image_url: step.params?.image_url || prevImg, duration: step.params?.duration, generate_audio: step.params?.generate_audio ?? true },
                 vidApiKey,
                 (status) => send({ type: 'step_progress', step_id: step.id, message: `Video: ${status}…` })
-              );
+              ));
               if (vidRes.error || !vidRes.url) { send({ type: 'error', message: vidRes.error || 'Video generation failed' }); send({ type: 'done' }); return res.end(); }
-              await chargeAICredits(auth.userId, vidCreditCost, 'video_generate', { source: 'agent_workflow' });
               stepResults[step.id] = { url: vidRes.url, model: vidRes.model, prompt: videoPrompt };
               send({ type: 'step_done', step_id: step.id });
               send({ type: 'video_ready', url: vidRes.url, model: vidRes.model, prompt: videoPrompt });
@@ -2179,7 +2157,7 @@ ${teamState}` : ''}`;
             const prevImg = Object.values(stepResults).reverse().find((r: any) => r?.url && !String(r.url).endsWith('.mp3'))?.url;
             const prevAud = Object.values(stepResults).reverse().find((r: any) => r?.audio_url || (r?.url && String(r.url).endsWith('.mp3')))?.url;
             send({ type: 'step_progress', step_id: step.id, message: 'Animating lip-sync with OmniHuman 1.5…' });
-            const lipRes = await magnificLipSync(
+            const lipRes = await withPaidGeneration(pool!, auth.userId, 30, 'lipsync_generate_omnihuman', () => magnificLipSync(
               {
                 image_url: step.params?.image_url || prevImg,
                 audio_url: step.params?.audio_url || prevAud,
@@ -2188,9 +2166,8 @@ ${teamState}` : ''}`;
               },
               vidApiKey,
               (status) => send({ type: 'step_progress', step_id: step.id, message: `OmniHuman 1.5: ${status}…` })
-            );
+            ));
             if (lipRes.error || !lipRes.url) { send({ type: 'error', message: lipRes.error || 'Lip sync failed' }); send({ type: 'done' }); return res.end(); }
-            await chargeAICredits(auth.userId, 30, 'lipsync_generate_omnihuman', { source: 'agent_workflow' });
             stepResults[step.id] = { url: lipRes.url, model: 'omni-human-1-5', prompt: description };
             send({ type: 'step_done', step_id: step.id });
             send({ type: 'video_ready', url: lipRes.url, model: 'omni-human-1-5', prompt: description });
@@ -2199,7 +2176,7 @@ ${teamState}` : ''}`;
             const audApiKey = await getMagnificApiKey(pool);
             if (!audApiKey) { send({ type: 'error', message: 'Magnific not configured in Admin.' }); send({ type: 'done' }); return res.end(); }
             send({ type: 'step_progress', step_id: step.id, message: 'Generating audio with Magnific…' });
-            const audRes = await magnificGenerateAudio(
+            const audRes = await withPaidGeneration(pool!, auth.userId, 5, 'audio_generate_magnific', () => magnificGenerateAudio(
               {
                 type: step.params?.type || 'sound-effects',
                 prompt: step.params?.prompt || description,
@@ -2209,9 +2186,8 @@ ${teamState}` : ''}`;
               },
               audApiKey,
               (status) => send({ type: 'step_progress', step_id: step.id, message: `Audio: ${status}…` })
-            );
+            ));
             if (audRes.error || !audRes.url) { send({ type: 'error', message: audRes.error || 'Audio generation failed' }); send({ type: 'done' }); return res.end(); }
-            await chargeAICredits(auth.userId, 5, 'audio_generate_magnific', { source: 'agent_workflow' });
             stepResults[step.id] = { url: audRes.url, audio_url: audRes.url, model: audRes.type, prompt: description };
             send({ type: 'step_done', step_id: step.id });
 
@@ -2230,13 +2206,14 @@ ${teamState}` : ''}`;
                 const dec = decryptPlatformConfig(val as any);
                 return typeof dec === 'string' ? dec : (dec as any)?.value ?? '';
               });
-            const spaceRes = await magnificExecuteSpaceOrFlow(
+            const spaceEstimate = await magnificExecuteSpaceOrFlow(
+              { action:'simulate_cost',goal:spaceGoal,aspect_ratio:spaceAspect,nodes:step.params?.nodes }, spaceApiKey, mcpCaller);
+            const spaceRes = await withPaidGeneration(pool!, auth.userId, spaceEstimate.estimated_credits ?? 10, 'magnific_space_flow', () => magnificExecuteSpaceOrFlow(
               { action: step.params?.action || 'run_space', goal: spaceGoal, aspect_ratio: spaceAspect, nodes: step.params?.nodes },
               spaceApiKey,
               mcpCaller
-            );
+            ));
             if (!spaceRes.success || !spaceRes.final_url) { send({ type: 'error', message: spaceRes.error || 'Magnific Space failed' }); send({ type: 'done' }); return res.end(); }
-            await chargeAICredits(auth.userId, spaceRes.estimated_credits ?? 10, 'magnific_space_flow', { source: 'agent_workflow' });
             stepResults[step.id] = { url: spaceRes.final_url, node_results: spaceRes.node_results, model: 'magnific-one', prompt: spaceGoal };
             send({ type: 'step_done', step_id: step.id });
             send({ type: 'image_ready', url: spaceRes.final_url, model: 'magnific-one', prompt: spaceGoal });
@@ -2292,25 +2269,15 @@ ${teamState}` : ''}`;
     const modelKey = MAGNIFIC_VIDEO_MODELS[model] ? model : (image_url ? 'kling-v2-6-pro' : 'ltx-2-pro');
     const modelConfig = MAGNIFIC_VIDEO_MODELS[modelKey] ?? MAGNIFIC_VIDEO_MODELS['kling-v2-6-pro'];
     const creditCost = modelConfig.credits;
-    const credRow = await pool!.query<{ credits: number }>('SELECT credits FROM user_credits WHERE user_id = $1', [auth.userId]).catch(() => ({ rows: [] as { credits: number }[] }));
-    const currentCredits = credRow.rows[0]?.credits ?? 0;
-    if (currentCredits < creditCost) return res.status(402).json({ error: 'Insufficient credits', credits: currentCredits, required: creditCost });
     const apiKey = await getMagnificApiKey(pool);
     const genId = randomUUID();
     await pool!.query(`INSERT INTO magnific_generations (id, user_id, type, model, prompt, params, status) VALUES ($1, $2, 'video', $3, $4, $5, 'pending')`,
       [genId, auth.userId, modelKey, prompt.trim(), JSON.stringify({ aspect_ratio, duration, resolution, generate_audio })]).catch(() => undefined);
-    if (!apiKey) {
-      const fallbackVideoUrl = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4';
-      await pool!.query(`UPDATE magnific_generations SET status='completed', result_url=$1, completed_at=NOW() WHERE id=$2`, [fallbackVideoUrl, genId]).catch(() => undefined);
-      const designId = randomUUID();
-      const dName = `AI Video — ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
-      await pool!.query(
-        `INSERT INTO user_designs (id, user_id, name, canvas_width, canvas_height, canvas_data, thumbnail_url, media_type, updated_at) VALUES ($1, $2, $3, 1080, 1920, $4, $5, 'video', NOW())`,
-        [designId, auth.userId, dName, JSON.stringify({ type: 'ai_video', videoUrl: fallbackVideoUrl, prompt: prompt.trim(), model: modelKey }), fallbackVideoUrl],
-      ).catch(() => undefined);
-      return res.json({ success: true, url: fallbackVideoUrl, design_id: designId, gen_id: genId, fallback: true });
-    }
+    if (!apiKey) return res.status(503).json({ error: 'Video generation is unavailable. Configure a video provider.' });
+    let reservationId: string | null = null;
     try {
+      reservationId = await reserveAICredits(pool!, auth.userId, creditCost, 'video_generate');
+      await submitAIReservation(pool!, reservationId);
       const result = await magnificGenerateVideo(
         { model: modelKey, prompt: prompt.trim(), image_url, duration, resolution: resolution as any, aspect_ratio, generate_audio },
         apiKey
@@ -2318,7 +2285,7 @@ ${teamState}` : ''}`;
       if (result.error || !result.url) throw new Error(result.error || 'Video generation returned no URL');
       const videoUrl = result.url;
       // Charge credits ONLY after verified completion (credit refund safety)
-      await chargeAICredits(auth.userId, creditCost, 'video_generate', { gen_id: genId, model: result.model });
+      await settleAIReservation(pool!, reservationId, creditCost, { gen_id: genId, model: result.model });
       await pool!.query(`UPDATE magnific_generations SET task_id=$1, status='completed', result_url=$2, completed_at=NOW() WHERE id=$3`, [result.taskId, videoUrl, genId]).catch(() => undefined);
       const designId = randomUUID();
       const dName = `AI Video — ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
@@ -2328,8 +2295,9 @@ ${teamState}` : ''}`;
       ).catch(() => undefined);
       return res.json({ success: true, url: videoUrl, model: result.model, design_id: designId, gen_id: genId });
     } catch (e: any) {
+      if (reservationId) await failAIReservation(pool!, reservationId, e, isDefinitiveProviderFailure(e));
       await pool!.query(`UPDATE magnific_generations SET status='failed', error=$1 WHERE id=$2`, [e.message, genId]).catch(() => undefined);
-      return res.status(500).json({ error: e.message, credits_charged: 0 });
+      return res.status(Number(e.status) || 502).json({ error: e.message });
     }
   });
 
@@ -2362,18 +2330,19 @@ ${teamState}` : ''}`;
     const isFreepikModel = !!FREEPIK_IMAGE_MODELS[model];
     const magnificCfg = !isFreepikModel ? (MAGNIFIC_IMAGE_MODELS[model] ?? MAGNIFIC_IMAGE_MODELS['magnific-one']) : null;
     const creditCost = isFreepikModel ? FREEPIK_IMAGE_MODELS[model].credits : magnificCfg!.credits;
-    const { rows: creditRows } = await dbQuery(`SELECT credits FROM user_credits WHERE user_id = $1`, [auth.userId]).catch(() => ({ rows: [] as any[] }));
-    const currentCredits = creditRows[0]?.credits ?? 50;
-    if (creditRows.length > 0 && currentCredits < creditCost) return res.status(402).json({ error: 'Insufficient credits' });
     const aspectStr = ASPECT_RATIO_MAP[aspect_ratio] ?? 'square_1_1';
     const genId = randomUUID();
     await dbQuery(`INSERT INTO magnific_generations (id, user_id, type, model, prompt, params, status) VALUES ($1, $2, 'image', $3, $4, $5, 'pending')`,
       [genId, auth.userId, model, prompt.trim(), JSON.stringify({ source: 'nova_manual', aspect_ratio, mode, resolution })]).catch(() => undefined);
+    let reservationId: string | null = null;
     try {
+      const maximumCost = Math.max(creditCost, FREEPIK_IMAGE_MODELS['freepik-mystic']?.credits ?? 5);
+      reservationId = await reserveAICredits(pool!, auth.userId, maximumCost, 'image_generate');
+      await submitAIReservation(pool!, reservationId);
       let imageUrl: string | null = null;
       let imageUrls: string[] = [];
       let actualCreditCost = creditCost;
-      let usedFallbackPoster = false;
+      const usedFallbackPoster = false;
 
       // 1. Primary Engine: Magnific AI (Magnific One, Mystic, Flux Kontext Pro, Seedream V4.5, etc.)
       if (!isFreepikModel) {
@@ -2422,13 +2391,12 @@ ${teamState}` : ''}`;
         }
       }
 
-      // 4. Local dev / zero-provider luxury SVG poster fallback (charges 1 credit)
       if (!imageUrl) {
-        imageUrl = generateLuxuryBrandPosterDataUrl(prompt.trim(), aspect_ratio, 'DAKYWORLD STUDIO');
-        imageUrls = [imageUrl];
-        usedFallbackPoster = true;
-        actualCreditCost = 1;
+        const unavailable = new Error('Image generation is unavailable. No provider returned an image.');
+        await failAIReservation(pool!, reservationId, unavailable, true);
+        throw unavailable;
       }
+      await settleAIReservation(pool!, reservationId, actualCreditCost, { gen_id: genId, model });
 
       await dbQuery(`UPDATE magnific_generations SET status='completed', result_url=$1, completed_at=NOW() WHERE id=$2`, [imageUrl, genId]).catch(() => undefined);
       let designId: string | null = null;
@@ -2438,11 +2406,11 @@ ${teamState}` : ''}`;
         await dbQuery(`INSERT INTO user_designs (id, user_id, name, canvas_width, canvas_height, canvas_data, thumbnail_url, updated_at) VALUES ($1, $2, $3, 1080, 1080, $4, $5, NOW())`,
           [designId, auth.userId, dName, JSON.stringify({ type: 'ai_image', imageUrl, imageUrls, prompt: prompt.trim(), model }), imageUrl]).catch(() => undefined);
       }
-      await chargeAICredits(auth.userId, actualCreditCost, 'image_generate', { gen_id: genId, model, fallback: usedFallbackPoster });
       return res.json({ success: true, url: imageUrl, urls: imageUrls, design_id: designId, gen_id: genId, fallback: usedFallbackPoster });
     } catch (e: any) {
+      if (reservationId) await failAIReservation(pool!, reservationId, e, isDefinitiveProviderFailure(e));
       await dbQuery(`UPDATE magnific_generations SET status='failed', error=$1 WHERE id=$2`, [e.message, genId]).catch(() => undefined);
-      return res.status(500).json({ error: e.message });
+      return res.status(Number(e.status) || 502).json({ error: e.message });
     }
   });
 
@@ -2556,10 +2524,9 @@ ${teamState}` : ''}`;
     if (!apiKey) return res.status(400).json({ error: 'Freepik not configured — set FREEPIK_API_KEY in environment or Admin settings.' });
     try {
       const freepikAspect = ASPECT_RATIO_MAP[aspect_ratio] ?? 'square_1_1';
-      const result = await freepikGenerateImage(model, prompt.trim(), freepikAspect, apiKey);
+      const result = await withPaidGeneration(pool!, auth.userId, creditCost, 'image_generate_freepik', () => freepikGenerateImage(model, prompt.trim(), freepikAspect, apiKey));
       if (result.error) return res.status(400).json({ error: result.error });
       const imageUrl = result.url!;
-      await chargeAICredits(auth.userId,creditCost,'image_generate_freepik',{ source:'freepik_design' });
       let designId: string | null = null;
       if (save && imageUrl) {
         designId = randomUUID();

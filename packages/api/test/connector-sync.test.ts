@@ -54,5 +54,6 @@ test('test-user credit grant: disabled unless ENABLE_TEST_USER_CREDITS=true', as
   const { isTestUserCreditGrantEnabled } = await import('../src/db-migrations.ts');
   assert.equal(isTestUserCreditGrantEnabled({}), false);
   assert.equal(isTestUserCreditGrantEnabled({ ENABLE_TEST_USER_CREDITS: 'true' }), true);
+  assert.equal(isTestUserCreditGrantEnabled({ NODE_ENV:'production',ENABLE_TEST_USER_CREDITS:'true' }),false);
   assert.equal(isTestUserCreditGrantEnabled({ ENABLE_TEST_USER_CREDITS: '1' }), false, 'only the exact string "true" opts in');
 });

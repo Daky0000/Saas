@@ -1,3 +1,4 @@
+import { reserveAICredits, submitAIReservation, settleAIReservation, failAIReservation, isDefinitiveProviderFailure } from './server/aiCreditReservations.ts';
 import { account, spend, grant, creditAllowance } from './server/creditAccounting.ts';
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenerativeAI } from '@google/generative-ai';
@@ -104,7 +105,7 @@ export async function freeFirst(
     const span = startSpan({ feature: req.feature, userId: req.userId });
     try {
       const r = await nvidiaChat({ system, user: req.user, maxTokens: req.maxTokens, job: req.job ?? 'text', config: nvidia, accept: req.accept });
-      void recordAIUsage({ userId: req.userId, feature: req.feature, provider: 'nvidia', model: r.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
+      await recordAIUsage({ userId: req.userId, feature: req.feature, provider: 'nvidia', model: r.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
       const out = checkOutput(r.text);
       span.end({ status: 'ok', provider: 'nvidia', model: r.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens, attempts: r.attempts, guard: out.ok ? null : { outputIssues: out.issues } });
       return out.text;
@@ -266,6 +267,7 @@ export async function recordAIUsage(params: {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
+  reservationId?: string;
 }): Promise<void> {
   const inputTokens = Math.max(0, Math.round(params.inputTokens || 0));
   const outputTokens = Math.max(0, Math.round(params.outputTokens || 0));
@@ -284,7 +286,9 @@ export async function recordAIUsage(params: {
       inputTokens, outputTokens, cacheReadTokens, costUsd.toFixed(6), credits,
     ]
   ).catch((err) => logger.warn({ err }, 'ai_usage_record_failed'));
-  if (params.userId) {
+  if (params.reservationId) {
+    await settleAIReservation(pool, params.reservationId, credits, { model: params.model, input_tokens: inputTokens, output_tokens: outputTokens, cost_usd: costUsd });
+  } else if (params.userId) {
     await chargeAICredits(params.userId, credits, `ai_${params.feature}`.slice(0, 60), {
       model: params.model, input_tokens: inputTokens, output_tokens: outputTokens, cost_usd: Number(costUsd.toFixed(6)),
     });
@@ -419,7 +423,7 @@ async function generateUncached(
         accept: usageMeta?.expectJson ? looksLikeJsonObject : undefined,
       });
       if (usageMeta) {
-        void recordAIUsage({ userId, feature, provider: 'nvidia', model: r.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
+        await recordAIUsage({ userId, feature, provider: 'nvidia', model: r.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
       }
       const out = checkOutput(r.text);
       span.end({
@@ -446,6 +450,10 @@ async function generateUncached(
   const tier = classifyTask({ feature, maxTokens, promptChars: systemPrompt.length + userMessage.length });
   const route = usageMeta?.noRouting ? { model: configured, routedFrom: null } : routePaidModel(provider, configured, tier, await routingMode());
   const paidModel = route.model;
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 32768) throw new Error('Invalid output token limit');
+  // A UTF-8 byte bound is conservative across tokenizer families.
+  const maximumCredits = Math.max(1, creditsForCostUsd(computeAICostUsd(paidModel, Buffer.byteLength(systemPrompt + userMessage, 'utf8') + 1024, maxTokens)));
+  const reservationId = userId ? await reserveAICredits(pool, userId, maximumCredits, `ai_${feature}`) : null;
 
   const span = startSpan({ feature, userId });
   try {
@@ -453,9 +461,10 @@ async function generateUncached(
     let inTok: number;
     let outTok: number;
     let cacheRead = 0;
+    if (reservationId) await submitAIReservation(pool, reservationId);
     if (provider === 'google') {
       const genAI = new GoogleGenerativeAI(apiKey);
-      const gModel = genAI.getGenerativeModel({ model: paidModel, systemInstruction: systemPrompt });
+      const gModel = genAI.getGenerativeModel({ model: paidModel, systemInstruction: systemPrompt, generationConfig: { maxOutputTokens: maxTokens } });
       const result = await gModel.generateContent(userMessage);
       text = result.response.text();
       inTok = result.response.usageMetadata?.promptTokenCount ?? Math.ceil((systemPrompt.length + userMessage.length) / 4);
@@ -479,7 +488,7 @@ async function generateUncached(
       cacheRead = resp.usage.cache_read_input_tokens ?? 0;
     }
     if (usageMeta) {
-      void recordAIUsage({ userId, feature, provider, model: paidModel, inputTokens: inTok, outputTokens: outTok, cacheReadTokens: cacheRead });
+      await recordAIUsage({ userId, feature, provider, model: paidModel, inputTokens: inTok, outputTokens: outTok, cacheReadTokens: cacheRead, reservationId: reservationId || undefined });
     }
     const out = checkOutput(text);
     span.end({
@@ -490,6 +499,7 @@ async function generateUncached(
     writeCache(cacheKey, { text: out.text, expiresAt: Date.now() + ttl, estimatedTokens: inTok + outTok, model: paidModel });
     return out.text;
   } catch (err: any) {
+    if (reservationId) await failAIReservation(pool, reservationId, err, isDefinitiveProviderFailure(err));
     const classified = classifyAIProviderError(provider, paidModel, err);
     span.end({ status: 'error', provider, model: paidModel, routedFrom: route.routedFrom, attempts, guard: inputGuard, error: classified.detail });
     throw classified;

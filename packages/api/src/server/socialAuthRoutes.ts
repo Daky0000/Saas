@@ -185,10 +185,7 @@ export function registerSocialAuthRoutes({ requireAuth, requireAdmin, hasDatabas
   router.get('/api/auth/providers', async (req: Request, res: Response) => {
     try {
       if (hasDatabase()) {
-        const result = await dbQuery('SELECT provider, config FROM auth_providers WHERE enabled = true ORDER BY provider').catch((error) => {
-          logger.error('Auth providers query failed; falling back to empty list:', error);
-          return { rows: [] as any[] } as any;
-        });
+        const result = await dbQuery('SELECT provider, config FROM auth_providers WHERE enabled = true ORDER BY provider');
         return res.json({
           success: true,
           providers: result.rows.map((r: any) => ({
@@ -200,7 +197,7 @@ export function registerSocialAuthRoutes({ requireAuth, requireAdmin, hasDatabas
       return res.json({ success: true, providers: [] });
     } catch (error) {
       logger.error('Get auth providers error:', error);
-      return res.json({ success: true, providers: [] });
+      return res.status(503).json({ success: false, error: 'Sign-in providers are temporarily unavailable', providers: [] });
     }
   });
 

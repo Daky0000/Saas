@@ -7,7 +7,7 @@ import { logger } from './logger.ts';
 // be explicitly opted into: without this flag, a production signup that
 // happens to be named "User One" would receive free credits on every deploy.
 export function isTestUserCreditGrantEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.ENABLE_TEST_USER_CREDITS === 'true';
+  return env.NODE_ENV !== 'production' && env.ENABLE_TEST_USER_CREDITS === 'true';
 }
 
 export const BASE_SCHEMA_VERSION = '2026.09.23-v2-core';

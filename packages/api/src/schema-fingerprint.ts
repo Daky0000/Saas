@@ -1,5 +1,5 @@
 // Generated from the migration source. Regenerate before build or development.
-export const SCHEMA_SOURCE_HASH = '981d83850bb530048235637a0ae0577e465dd63e30b707effff3a54a860970ca';
+export const SCHEMA_SOURCE_HASH = 'a8a070a197b15fa41e22004e08fd29d73d15ab56af2f8cd096322ad085b5dd9f';
 export const REQUIRED_SCHEMA_TABLES = [
   "account_metrics",
   "admin_agent_runs",
@@ -16,6 +16,9 @@ export const REQUIRED_SCHEMA_TABLES = [
   "agent_templates",
   "agent_tools",
   "agent_workflows",
+  "ai_call_traces",
+  "ai_eval_runs",
+  "ai_response_cache",
   "ai_skills",
   "ai_usage_log",
   "api_keys",
@@ -89,6 +92,7 @@ export const REQUIRED_SCHEMA_TABLES = [
   "funnel_events",
   "funnel_steps",
   "funnels",
+  "generation_checkpoints",
   "gmail_messages",
   "gmail_sync_state",
   "google_generations",
@@ -192,6 +196,7 @@ export const REQUIRED_SCHEMA_TABLES = [
   "user_agent_tasks",
   "user_agents",
   "user_credits",
+  "user_custom_instructions",
   "user_designs",
   "user_integrations",
   "user_memories",

@@ -43,7 +43,7 @@ export async function provisionUserAgents(userId: string): Promise<void> {
 
 async function fetchUserMemoryContext(userId: string): Promise<{ memText: string; hash: string }> {
   const { rows: memoryRows } = await dbQuery(
-    `SELECT category, title, content FROM user_memories WHERE user_id=$1 ORDER BY category, sort_order, created_at LIMIT 60`,
+    `SELECT category, title, content FROM user_memories WHERE user_id=$1 AND category NOT IN ('image_reference','image','visual_reference') ORDER BY category, sort_order, created_at LIMIT 60`,
     [userId]
   ).catch(() => ({ rows: [] as any[] }));
 

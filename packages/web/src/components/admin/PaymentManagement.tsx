@@ -32,6 +32,8 @@ interface HubtelConfig {
 interface PaystackConfig {
   mode: 'test' | 'live';
   testSecretKey: string;
+  testSigningSecret: string;
+  liveSigningSecret: string;
   testPublicKey: string;
   liveSecretKey: string;
   livePublicKey: string;
@@ -64,7 +66,7 @@ interface PaymentTransaction {
   amount: number;
   currency: string;
   description: string | null;
-  status: 'pending' | 'successful' | 'failed';
+  status: 'pending' | 'successful' | 'failed' | 'refunded' | 'disputed' | 'unknown' | 'abandoned' | 'reversed';
   provider: string;
   client_reference: string | null;
   provider_reference: string | null;
@@ -76,7 +78,6 @@ interface PaymentTransaction {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const CALLBACK_URL = `${API_BASE_URL}/api/payments/hubtel/callback`;
 
 const fmt = (n: number, currency = 'GHS') =>
   new Intl.NumberFormat('en-GH', { style: 'currency', currency, maximumFractionDigits: 2 }).format(n);
@@ -94,6 +95,7 @@ const StatusBadge = ({ status }: { status: PaymentTransaction['status'] }) => {
         <Clock size={12} /> Pending
       </span>
     );
+  if (!['failed','reversed'].includes(status)) return <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold capitalize text-slate-700">{status}</span>;
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-600">
       <XCircle size={12} /> Failed
@@ -136,10 +138,15 @@ const PaymentManagement = () => {
   const [stats, setStats] = useState<PaymentStats | null>(null);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [txLoading, setTxLoading] = useState(true);
+  const [refundsAvailable,setRefundsAvailable] = useState(false);
+  const [refundTarget,setRefundTarget] = useState<PaymentTransaction | null>(null);
+  const [refundReason,setRefundReason] = useState('');
+  const [refunding,setRefunding] = useState(false);
+  const [refundError,setRefundError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentTransaction['status']>('all');
 
   // ── Paystack state ──────────────────────────────────────────────────────────
-  const [psConfig, setPsConfig] = useState<PaystackConfig>({ mode: 'test', testSecretKey: '', testPublicKey: '', liveSecretKey: '', livePublicKey: '', currency: 'GHS', fxRate: '1' });
+  const [psConfig, setPsConfig] = useState<PaystackConfig>({ mode: 'test', testSigningSecret:'',liveSigningSecret:'',testSecretKey: '', testPublicKey: '', liveSecretKey: '', livePublicKey: '', currency: 'GHS', fxRate: '1' });
   const [psLoading, setPsLoading] = useState(true);
   const [psSaving, setPsSaving] = useState(false);
   const [psShowSecret, setPsShowSecret] = useState(false);
@@ -157,6 +164,8 @@ const PaymentManagement = () => {
         if (data.success && data.config?.config) {
           setPsConfig({
             mode: data.config.config.mode === 'live' ? 'live' : 'test',
+            testSigningSecret:data.config.config.testSigningSecret || '',
+            liveSigningSecret:data.config.config.liveSigningSecret || '',
             testSecretKey: data.config.config.testSecretKey || '',
             testPublicKey: data.config.config.testPublicKey || '',
             liveSecretKey: data.config.config.liveSecretKey || '',
@@ -284,7 +293,7 @@ const PaymentManagement = () => {
       const response=await fetch(`${API_BASE_URL}/api/admin/paystack/orders?mode=${psConfig.mode}`,{ headers: authHeaders() });
       const result=await response.json();
       if (!response.ok) throw new Error(result.error || 'Failed to load payments');
-      setStats(result.stats);setTransactions(result.transactions || []);
+      setStats(result.stats);setTransactions(result.transactions || []);setRefundsAvailable(result.refundsAvailable === true);
 
     } catch { /* ignore */ } finally {
       setTxLoading(false);
@@ -292,6 +301,19 @@ const PaymentManagement = () => {
   };
 
   useEffect(() => { void loadTransactions(); }, [psConfig.mode]);
+  const submitRefund = async () => {
+    if (!refundTarget?.client_reference || refundReason.trim().length<3) return;
+    setRefunding(true);setRefundError(null);
+    try {
+      const response=await fetch(`${API_BASE_URL}/api/admin/paystack/orders/${encodeURIComponent(refundTarget.client_reference)}/refund`,{
+        method:'POST',headers:{...authHeaders(),'Content-Type':'application/json'},body:JSON.stringify({reason:refundReason.trim()})
+      });
+      const result=await response.json();
+      if(!response.ok) throw new Error(result.error || 'Refund request failed');
+      setRefundTarget(null);setRefundReason('');await loadTransactions();
+    } catch(error) { setRefundError(error instanceof Error ? error.message : 'Refund request failed'); }
+    finally { setRefunding(false); }
+  };
 
   // ── Save config ─────────────────────────────────────────────────────────────
   const saveConfig = async () => {
@@ -423,6 +445,11 @@ const PaymentManagement = () => {
               </label>
 
               <label className="block space-y-2">
+                <span className="text-sm font-semibold text-slate-800">Webhook signing secret (optional)</span>
+                <input type="password" value={psConfig[psConfig.mode==='live'?'liveSigningSecret':'testSigningSecret']} onChange={e=>setPsConfig(c=>({...c,[psConfig.mode==='live'?'liveSigningSecret':'testSigningSecret']:e.target.value}))} placeholder="whsec_…" className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm" />
+                <p className="text-xs text-slate-500">Set this when Paystack sends the timestamped Paystack-Signature header. Keep existing API keys during migration.</p>
+              </label>
+              <label className="block space-y-2">
                 <span className="text-sm font-semibold text-slate-800">Public Key</span>
                 <input
                   type="text"
@@ -529,7 +556,7 @@ const PaymentManagement = () => {
               </div>
               <div>
                 <h2 className="text-lg font-black text-slate-900">Hubtel Setup Guide</h2>
-                <p className="text-sm text-slate-500">Follow these steps to go live with Hubtel payments.</p>
+                <p className="text-sm text-slate-500">Configure Hubtel for SMS and OTP delivery.</p>
               </div>
             </div>
           </div>
@@ -560,24 +587,9 @@ const PaymentManagement = () => {
             <span className="font-semibold text-slate-800">Merchant Account Number</span> from your profile.
           </SetupStep>
 
-          <SetupStep step={3} title="Add the callback URL in Hubtel">
-            In your Hubtel app settings, add this exact URL as your{' '}
-            <span className="font-semibold text-slate-800">Callback / Webhook URL</span>:
-            <div className="mt-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
-              <code className="flex-1 break-all font-mono text-xs text-slate-700">{CALLBACK_URL}</code>
-              <button
-                type="button"
-                onClick={() => void navigator.clipboard.writeText(CALLBACK_URL)}
-                className="shrink-0 rounded-lg bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-200"
-              >
-                Copy
-              </button>
-            </div>
-          </SetupStep>
-
-          <SetupStep step={4} title="Enter credentials below and save">
-            Paste your Client ID, Client Secret, and Merchant Account Number into the form below, then click{' '}
-            <span className="font-semibold text-slate-800">Save credentials</span>. Payments will go live immediately.
+          <SetupStep step={3} title="Configure messaging">
+            Save your Client ID, Client Secret, and approved SMS Sender ID below. Use the SMS test to confirm delivery.
+            Customer checkout uses Paystack. Hubtel payment callbacks are retired.
           </SetupStep>
         </div>
       </div>
@@ -878,12 +890,15 @@ const PaymentManagement = () => {
                 {filteredTransactions.map((tx) => (
                   <tr key={tx.id} className="hover:bg-slate-50/60">
                     <td className="px-6 py-4">
-                      <div className="font-semibold text-slate-800">{tx.customer_name || '—'}</div>
+                      <div className="font-semibold text-slate-800">{tx.customer_name || tx.customer_email || '—'}</div>
                       {tx.customer_phone && <div className="text-xs text-slate-500">{tx.customer_phone}</div>}
                     </td>
                     <td className="px-6 py-4 font-bold text-slate-900">{fmt(Number(tx.amount), tx.currency)}</td>
                     <td className="px-6 py-4 text-slate-500">{tx.description || '—'}</td>
-                    <td className="px-6 py-4"><StatusBadge status={tx.status} /></td>
+                    <td className="px-6 py-4"><StatusBadge status={tx.status} />
+                      {refundsAvailable && tx.status==='successful' && <button type="button" className="ml-3 text-xs font-semibold text-slate-700 underline"
+                        onClick={()=>{setRefundTarget(tx);setRefundReason('');setRefundError(null);}}>Request refund</button>}
+                    </td>
                     <td className="px-6 py-4">
                       <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
                         {tx.client_reference?.slice(0, 8) ?? '—'}
@@ -901,6 +916,18 @@ const PaymentManagement = () => {
           </div>
         )}
       </div>
+      {refundTarget && <div role="dialog" aria-modal="true" aria-label="Confirm payment refund" className="rounded-2xl border border-slate-300 bg-white p-6">
+        <h3 className="font-semibold">Refund {fmt(Number(refundTarget.amount),refundTarget.currency)}</h3>
+        <p className="mt-2 text-sm text-slate-600">This requests a full refund through Paystack. Plan access is reconciled after provider confirmation. Credit purchases must be completely unused.</p>
+        <label className="mt-4 block text-sm font-medium">Refund reason
+          <textarea value={refundReason} maxLength={300} onChange={e=>setRefundReason(e.target.value)} className="mt-2 w-full rounded-lg border border-slate-300 p-3" />
+        </label>
+        {refundError && <p role="alert" className="mt-2 text-sm text-red-600">{refundError}</p>}
+        <div className="mt-4 flex gap-3">
+          <button type="button" disabled={refunding || refundReason.trim().length<3} onClick={()=>void submitRefund()} className="rounded-lg bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-50">{refunding?'Submitting…':'Confirm full refund'}</button>
+          <button type="button" disabled={refunding} onClick={()=>setRefundTarget(null)} className="px-4 py-2 text-sm">Cancel</button>
+        </div>
+      </div>}
       <CreditManagement />
     </div>
   );

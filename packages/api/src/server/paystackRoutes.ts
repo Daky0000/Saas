@@ -1,11 +1,14 @@
-import { acceptPaystackEvent } from './creditJobs.ts';
+import { acceptPaystackEvent, buildCreditJobs } from './creditJobs.ts';
+import { reserveRefund } from './creditRefunds.ts';
 import express from 'express';
 import type { Response } from 'express';
 import type { Request } from '../types/http.ts';
 import type { Pool } from 'pg';
 import axios from 'axios';
-import { buildPaystackService, getPaystackConfig, PaymentError, verifyPaystackSignature, type ConfigReader, type PaymentMode } from './paystackService.ts';
+import { buildPaystackService, getPaystackConfig, PaymentError, verifyPaystackSignature, verifyPaystackSigningHeader, type ConfigReader, type PaymentMode } from './paystackService.ts';
 import { logger } from '../logger.ts';
+import { CreditError } from './creditAccounting.ts';
+import { creditFeature } from './creditCatalog.ts';
 
 export { getPaystackConfig } from './paystackService.ts';
 type Auth = (req: Request, res: Response) => { userId: string } | null;
@@ -17,8 +20,18 @@ export function registerPaystackRoutes({ requireAuth, requireAdmin, hasDatabase,
   const ready = (res: Response) => { if (hasDatabase()) return true; res.status(503).json({ success: false,error: 'Database unavailable' }); return false; };
   const fail = (res: Response,error: unknown) => {
     logger.error({ err: error }, 'paystack_operation_failed');
-    return res.status(error instanceof PaymentError ? error.status : 502).json({ success: false,error: error instanceof PaymentError ? error.message : 'Payment service unavailable. Please retry.' });
+    return res.status(error instanceof PaymentError || error instanceof CreditError ? error.status : 502).json({ success: false,error: error instanceof PaymentError || error instanceof CreditError ? error.message : 'Payment service unavailable. Please retry.' });
   };
+  router.post('/admin/paystack/orders/:reference/refund', async (req,res) => {
+    const admin = await requireAdmin(req,res); if (!admin || !ready(res)) return;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (reason.length<3 || reason.length>300) return res.status(400).json({ success:false,error:'A refund reason of 3–300 characters is required' });
+    try {
+      const refund = await reserveRefund(pool, String(req.params.reference), (admin as { userId:string }).userId, reason);
+      await buildCreditJobs(pool,getPlatformConfig,http).submitRefund(String(req.params.reference));
+      return res.status(202).json({ success:true,refundId:refund.id });
+    } catch(error) { return fail(res,error); }
+  });
   router.get('/payments/paystack/verify/:reference', async (req,res) => {
     const user = requireAuth(req,res); if (!user || !ready(res)) return;
     try { return res.json({ success: true,...await service.verify(String(req.params.reference),user.userId) }); }
@@ -30,11 +43,12 @@ export function registerPaystackRoutes({ requireAuth, requireAdmin, hasDatabase,
     try {
       const raw = (req as Request & { rawBody?: Buffer }).rawBody;
       const signature = String(req.headers['x-paystack-signature'] || '');
+      const signingHeader=String(req.headers['paystack-signature'] || '');
       if (!raw) return res.status(400).json({ received: false });
       let mode: PaymentMode | null = null;
       for (const candidate of ['test','live'] as const) {
         const cfg = await getPaystackConfig(getPlatformConfig,candidate);
-        if (cfg && verifyPaystackSignature(raw,signature,cfg.secretKey)) { mode = candidate; break; }
+        if (cfg && (signingHeader ? verifyPaystackSigningHeader(raw,signingHeader,cfg.signingSecret || '') : verifyPaystackSignature(raw,signature,cfg.secretKey))) { mode = candidate; break; }
       }
       if (!mode) return res.status(401).json({ received: false });
       const reference = String(req.body?.data?.reference || req.body?.data?.transaction_reference || '');
@@ -55,7 +69,7 @@ export function registerPaystackRoutes({ requireAuth, requireAdmin, hasDatabase,
     const { rows: stats }=await pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER(WHERE status='successful')::int AS successful,
       COUNT(*) FILTER(WHERE status='pending')::int AS pending,COUNT(*) FILTER(WHERE status='failed')::int AS failed,
       COALESCE(SUM(amount_subunits/100.0) FILTER(WHERE status='successful'),0) AS revenue FROM paystack_orders WHERE mode=$1 AND currency=$2`,[mode,(await getPaystackConfig(getPlatformConfig))?.currency || 'GHS']);
-    return res.json({ success: true,mode,transactions: rows,stats: stats[0] });
+    return res.json({ success: true,mode,transactions: rows,stats: stats[0],refundsAvailable:creditFeature('refunds',mode) });
   });
   router.post('/admin/paystack/test', async (req,res) => {
     if (!await requireAdmin(req,res)) return;

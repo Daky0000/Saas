@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { validateBody } from '../middleware/validate.ts';
 import type { Response } from 'express';
 import type { Request } from '../types/http.ts';
 import { Router } from 'express';
@@ -15,6 +17,9 @@ type DbPricingPlan = {
   is_active: boolean;
   discount_percentage: number;
   is_on_sale: boolean;
+  credits_per_month?: number;
+  post_limit?: number | null;
+  user_limit?: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -25,6 +30,15 @@ export interface PricingDeps {
   dbQuery: <T = any>(sql: string, params?: any[]) => Promise<{ rows: T[]; rowCount?: number | null }>;
   inMemoryPricingPlansById: Map<string, DbPricingPlan>;
 }
+
+const planSchema = z.object({
+  name:z.string().trim().min(1).max(120),description:z.string().trim().min(1).max(5000),
+  price:z.number().finite().min(0).max(1000000),billingPeriod:z.enum(['monthly','yearly']).optional(),
+  features:z.array(z.string().max(300)).max(100).optional(),discountPercentage:z.number().min(0).max(100).optional(),
+  isOnSale:z.boolean().optional(),isActive:z.boolean().optional(),creditsPerMonth:z.number().int().min(0).max(1000000).optional(),
+  postLimit:z.number().int().min(0).max(1000000).nullable().optional(),userLimit:z.number().int().min(1).max(10000).nullable().optional(),
+}).passthrough();
+const defaultCredits = (name:string) => /enterprise|os pro/i.test(name) ? 25000 : /agency|scale|business/i.test(name) ? 6000 : /pro|growth/i.test(name) ? 2000 : 100;
 
 export function registerPricingRoutes(deps: PricingDeps): Router {
   const { requireAdmin, hasDatabase, dbQuery, inMemoryPricingPlansById } = deps;
@@ -39,7 +53,7 @@ router.get('/pricing/plans', async (req: Request, res: Response) => {
       logger.info(`GET /api/pricing/plans - Returning ${plans.length} in-memory plans`);
     } else {
       const result = await dbQuery<DbPricingPlan>(
-        'SELECT id, name, description, price, billing_period, features, is_active, discount_percentage, is_on_sale, created_at, updated_at FROM pricing_plans ORDER BY created_at DESC'
+        'SELECT id, name, description, price, billing_period, features, is_active, discount_percentage, is_on_sale, credits_per_month,post_limit,user_limit,created_at, updated_at FROM pricing_plans ORDER BY created_at DESC'
       );
       plans = result.rows;
       logger.info(`GET /api/pricing/plans - Returning ${plans.length} database plans`);
@@ -57,6 +71,7 @@ router.get('/pricing/plans', async (req: Request, res: Response) => {
         billingPeriod: p.billing_period,
         features: Array.isArray(p.features) ? p.features : [],
         isActive: p.is_active,
+        creditsPerMonth:p.credits_per_month,postLimit:p.post_limit,userLimit:p.user_limit,
         discountPercentage: parseFloat(String(p.discount_percentage ?? 0)),
         isOnSale: p.is_on_sale ?? false,
         createdAt: p.created_at,
@@ -69,12 +84,12 @@ router.get('/pricing/plans', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/pricing/plans', async (req: Request, res: Response) => {
+router.post('/pricing/plans', validateBody(planSchema), async (req: Request, res: Response) => {
   try {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
 
-    const { name, description, price, billingPeriod, features, discountPercentage, isOnSale } = req.body;
+    const { name, description, price, billingPeriod, features, discountPercentage, isOnSale,creditsPerMonth,postLimit,userLimit } = req.body;
     void recordAuditLog((admin as any).id, 'admin_pricing_plan_created', [], { name });
     if (!name || !description || price === undefined) {
       return res
@@ -98,6 +113,7 @@ router.post('/pricing/plans', async (req: Request, res: Response) => {
         is_active: true,
         discount_percentage: discPct,
         is_on_sale: onSale,
+        credits_per_month:creditsPerMonth ?? defaultCredits(name),post_limit:postLimit ?? null,user_limit:userLimit ?? null,
         created_at: now,
         updated_at: now,
       };
@@ -121,7 +137,7 @@ router.post('/pricing/plans', async (req: Request, res: Response) => {
       });
     } else {
       const result = await dbQuery<DbPricingPlan>(
-        'INSERT INTO pricing_plans (id, name, description, price, billing_period, features, is_active, discount_percentage, is_on_sale, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING *',
+        'INSERT INTO pricing_plans (id, name, description, price, billing_period, features, is_active, discount_percentage, is_on_sale, created_at, updated_at,credits_per_month,post_limit,user_limit) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10,$11,$12,$13) RETURNING *',
         [
           id,
           name,
@@ -132,7 +148,7 @@ router.post('/pricing/plans', async (req: Request, res: Response) => {
           true,
           discPct,
           onSale,
-          now,
+          now,creditsPerMonth ?? defaultCredits(name),postLimit ?? null,userLimit ?? null,
         ]
       );
       const plan = result.rows[0];
@@ -160,13 +176,13 @@ router.post('/pricing/plans', async (req: Request, res: Response) => {
   }
 });
 
-router.put('/pricing/plans/:id', async (req: Request, res: Response) => {
+router.put('/pricing/plans/:id', validateBody(planSchema), async (req: Request, res: Response) => {
   try {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
 
     const { id } = req.params;
-    const { name, description, price, billingPeriod, features, isActive, discountPercentage, isOnSale } = req.body;
+    const { name, description, price, billingPeriod, features, isActive, discountPercentage, isOnSale,creditsPerMonth,postLimit,userLimit } = req.body;
     void recordAuditLog((admin as any).id, 'admin_pricing_plan_updated', [], { planId: id, name });
 
     if (!name || !description || price === undefined) {
@@ -217,7 +233,7 @@ router.put('/pricing/plans/:id', async (req: Request, res: Response) => {
       });
     } else {
       const result = await dbQuery<DbPricingPlan>(
-        'UPDATE pricing_plans SET name = $1, description = $2, price = $3, billing_period = $4, features = $5, is_active = $6, discount_percentage = $7, is_on_sale = $8, updated_at = $9 WHERE id = $10 RETURNING *',
+        'UPDATE pricing_plans SET name = $1, description = $2, price = $3, billing_period = $4, features = $5, is_active = $6, discount_percentage = $7, is_on_sale = $8, updated_at = $9,credits_per_month=COALESCE($11,credits_per_month),post_limit=CASE WHEN $14 THEN $12 ELSE post_limit END,user_limit=CASE WHEN $15 THEN $13 ELSE user_limit END WHERE id = $10 RETURNING *',
         [
           name,
           description,
@@ -228,7 +244,7 @@ router.put('/pricing/plans/:id', async (req: Request, res: Response) => {
           discPct,
           onSale,
           now,
-          id,
+          id,creditsPerMonth ?? null,postLimit ?? null,userLimit ?? null,postLimit !== undefined,userLimit !== undefined,
         ]
       );
 

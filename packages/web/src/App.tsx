@@ -65,6 +65,7 @@ const PostAutomation = lazy(() => import('./pages/PostAutomation'));
 const MarketingOverview = lazy(() => import('./pages/MarketingOverview'));
 const MarketingContacts = lazy(() => import('./pages/MarketingContacts'));
 const MarketingEmail = lazy(() => import('./pages/MarketingEmail'));
+const CampaignStudio = lazy(() => import('./pages/CampaignStudio'));
 const MarketingCampaigns = lazy(() => import('./pages/MarketingCampaigns'));
 const MarketingSurveys = lazy(() => import('./pages/MarketingSurveys'));
 const MarketingAutomations = lazy(() => import('./pages/MarketingAutomations'));
@@ -132,6 +133,7 @@ export type PageType =
   | 'marketing'
   | 'marketing-contacts'
   | 'marketing-email'
+  | 'campaign-studio'
   | 'marketing-campaigns'
   | 'marketing-surveys'
   | 'marketing-automations'
@@ -191,6 +193,7 @@ const PAGE_PATHS: Record<PageType, string> = {
   marketing: '/marketing',
   'marketing-contacts': '/marketing/contacts',
   'marketing-email': '/marketing/email',
+  'campaign-studio': '/campaign-studio',
   'marketing-campaigns': '/marketing/campaigns',
   'marketing-surveys': '/marketing/surveys',
   'marketing-automations': '/marketing/automations',
@@ -237,6 +240,7 @@ const PAGE_TITLES: Record<PageType, string> = {
   marketing: 'Marketing Overview',
   'marketing-contacts': 'Contacts & Segments',
   'marketing-email': 'Email Campaigns',
+  'campaign-studio': 'Campaign Studio',
   'marketing-campaigns': 'Campaigns & Funnels',
   'marketing-surveys': 'Surveys',
   'marketing-automations': 'Marketing Automations',
@@ -282,6 +286,7 @@ const MARKETING_PAGES: PageType[] = [
   'marketing-contacts',
   'marketing-email',
   'marketing-campaigns',
+  'campaign-studio',
   'marketing-surveys',
   'marketing-automations',
   'marketing-forms',
@@ -904,6 +909,7 @@ function AppSidebar({
                     [
                       { id: 'marketing-contacts' as PageType, label: 'Contacts', navKey: 'marketing-contacts' },
                       { id: 'marketing-email' as PageType, label: 'Email', navKey: 'marketing-email' },
+                      { id: 'campaign-studio' as PageType, label: 'Campaign Studio', navKey: 'marketing-campaigns' },
                       { id: 'marketing-campaigns' as PageType, label: 'Campaigns', navKey: 'marketing-campaigns' },
                       { id: 'marketing-surveys' as PageType, label: 'Surveys', navKey: 'marketing-surveys' },
                       { id: 'marketing-automations' as PageType, label: 'Automations', navKey: 'marketing-automations' },
@@ -1588,6 +1594,7 @@ function App() {
       case 'marketing': return <MarketingOverview navigateToPage={navigateToPage} />;
       case 'marketing-contacts': return <MarketingContacts />;
       case 'marketing-email': return <MarketingEmail />;
+      case 'campaign-studio': return <CampaignStudio />;
       case 'marketing-campaigns': return <MarketingCampaigns />;
       case 'marketing-surveys': return <MarketingSurveys />;
       case 'marketing-automations': return <MarketingAutomations />;

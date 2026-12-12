@@ -23,10 +23,12 @@ type Query = (sql: string, params?: unknown[]) => Promise<{ rows: any[] }>;
 /** Most posts in one batch: planned in parts of 10 and made three at a time. */
 export const BATCH_MAX_POSTS = 60;
 
-let ensured: Promise<void> | null = null;
+const tablePromises = new WeakMap<Query,Promise<void>>();
 
 export function ensureChatTables(query: Query): Promise<void> {
-  ensured ??= (async () => {
+  let ensured=tablePromises.get(query);
+  if(ensured)return ensured;
+  ensured = (async () => {
     await query(`
       CREATE TABLE IF NOT EXISTS chat_sessions (
         id TEXT PRIMARY KEY,
@@ -43,7 +45,9 @@ export function ensureChatTables(query: Query): Promise<void> {
         instructions TEXT NOT NULL DEFAULT '',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`);
-    await query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS social_platform TEXT`).catch(() => undefined);
+    await query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS social_platform TEXT`);
+    await query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS generation_state JSONB`);
+    await query(`CREATE TABLE IF NOT EXISTS ai_generation_steps(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,reservation_id TEXT,status TEXT NOT NULL,result JSONB,actual_credits INTEGER,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
     await query(`ALTER TABLE user_custom_instructions ADD COLUMN IF NOT EXISTS media_mode TEXT NOT NULL DEFAULT 'economy'`).catch(() => undefined);
     await query(`
       CREATE TABLE IF NOT EXISTS chat_pending_actions (
@@ -58,7 +62,8 @@ export function ensureChatTables(query: Query): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`);
-  })().catch((err) => { ensured = null; throw err; });
+  })().catch((err) => { tablePromises.delete(query); throw err; });
+  tablePromises.set(query,ensured);
   return ensured;
 }
 

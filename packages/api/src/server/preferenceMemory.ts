@@ -21,13 +21,16 @@ export interface Preference {
   note: string;
   source: string;
   created_at: string;
+  scope?: 'all' | 'text' | 'image' | 'video';
 }
 
 const MAX_PER_USER = 300;
 
-let ensured: Promise<void> | null = null;
+const tablePromises = new WeakMap<Query,Promise<void>>();
 export function ensurePreferenceTable(query: Query): Promise<void> {
-  ensured ??= (async () => {
+  let ensured=tablePromises.get(query);
+  if(ensured)return ensured;
+  ensured = (async () => {
     await query(`
       CREATE TABLE IF NOT EXISTS user_preference_memory (
         id TEXT PRIMARY KEY,
@@ -40,7 +43,16 @@ export function ensurePreferenceTable(query: Query): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`);
     await query(`CREATE INDEX IF NOT EXISTS user_preference_memory_user_idx ON user_preference_memory(user_id, created_at DESC)`);
-  })().catch((err) => { ensured = null; throw err; });
+    await query("ALTER TABLE user_preference_memory ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all'");
+    await query('ALTER TABLE user_preference_memory ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()');
+    await query(`DO $ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='user_preference_memory' AND column_name='scope_migrated') THEN
+        UPDATE user_preference_memory SET scope='image' WHERE subject='design' AND scope='all';
+        ALTER TABLE user_preference_memory ADD COLUMN scope_migrated BOOLEAN NOT NULL DEFAULT TRUE;
+      END IF;
+    END $`);
+  })().catch((err) => { tablePromises.delete(query); throw err; });
+  tablePromises.set(query,ensured);
   return ensured;
 }
 
@@ -50,7 +62,7 @@ export function onPreferenceChange(fn: (userId: string) => void): void { onChang
 
 /** Saves one learned preference. Never throws; the same note twice in a day is kept once. */
 export async function recordPreference(query: Query, userId: string | null | undefined, p: {
-  kind: PreferenceKind; subject: PreferenceSubject; note: string; source: string; refId?: string | null;
+  kind: PreferenceKind; subject: PreferenceSubject; note: string; source: string; refId?: string | null; scope?: 'all'|'text'|'image'|'video';
 }): Promise<void> {
   const note = String(p.note || '').replace(/\s+/g, ' ').trim().slice(0, 600);
   if (!userId || !note) return;
@@ -62,8 +74,8 @@ export async function recordPreference(query: Query, userId: string | null | und
     );
     if (dup.rows.length) return;
     await query(
-      `INSERT INTO user_preference_memory (id, user_id, kind, subject, note, source, ref_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [randomUUID(), userId, p.kind, p.subject, note, p.source.slice(0, 60), p.refId ?? null],
+      `INSERT INTO user_preference_memory (id, user_id, kind, subject, note, source, ref_id,scope) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [randomUUID(), userId, p.kind, p.subject, note, p.source.slice(0, 60), p.refId ?? null,p.scope || (p.subject==='design'?'image':'all')],
     );
     await query(
       `DELETE FROM user_preference_memory WHERE user_id=$1 AND id IN (
@@ -76,17 +88,29 @@ export async function recordPreference(query: Query, userId: string | null | und
   }
 }
 
-export async function listPreferences(query: Query, userId: string, limit = 60): Promise<Preference[]> {
+export async function listPreferences(query: Query, userId: string, limit = 60, purpose: 'all'|'text'|'image'|'video'='text'): Promise<Preference[]> {
   try {
     await ensurePreferenceTable(query);
     const { rows } = await query(
-      `SELECT id, kind, subject, note, source, created_at FROM user_preference_memory WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2`,
-      [userId, Math.min(Math.max(limit, 1), MAX_PER_USER)],
+      `SELECT id, kind, subject, note, source, scope, created_at,updated_at FROM user_preference_memory WHERE user_id=$1
+        AND ($3='all' OR scope IN ('all',$3)) ORDER BY updated_at DESC,created_at DESC LIMIT $2`,
+      [userId, Math.min(Math.max(limit, 1), MAX_PER_USER),purpose],
     );
     return rows as Preference[];
   } catch {
     return [];
   }
+}
+
+export async function editPreference(query:Query,userId:string,id:string,input:any):Promise<Preference|null> {
+  await ensurePreferenceTable(query);
+  const note=String(input?.note || '').replace(/\s+/g,' ').trim();
+  if(!note || note.length>600) throw new Error('Memory must contain 1–600 characters');
+  const scope=['all','text','image','video'].includes(input?.scope)?input.scope:null;
+  const rows=await query(`UPDATE user_preference_memory SET note=$3,scope=COALESCE($4,scope),updated_at=NOW()
+    WHERE user_id=$1 AND id=$2 RETURNING id,kind,subject,note,source,scope,created_at`,[userId,id,note,scope]);
+  onChange?.(userId);
+  return rows.rows[0] || null;
 }
 
 export async function deletePreference(query: Query, userId: string, id: string): Promise<void> {

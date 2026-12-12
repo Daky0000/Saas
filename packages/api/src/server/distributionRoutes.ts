@@ -1,3 +1,4 @@
+import { publishWithinQuota } from './publishingQuota.ts';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import type { Response } from 'express';
@@ -2079,6 +2080,17 @@ async function publishToplatform(
   userId: string,
   post: Record<string, any>,
   platform: string,
+  options?: Parameters<typeof publishToPlatformUnmetered>[3],
+): Promise<{ status: string; platformPostId?: string; error?: string; retryable?: boolean }> {
+  if (!pool) return { status:'failed',error:'Database unavailable',retryable:true };
+  return publishWithinQuota(pool, userId, String(post.id || randomUUID()), normalizePlatformId(platform),
+    () => publishToPlatformUnmetered(userId, post, platform, options));
+}
+
+async function publishToPlatformUnmetered(
+  userId: string,
+  post: Record<string, any>,
+  platform: string,
   options?: {
     template?: string;
     destination?: any;
@@ -3112,7 +3124,14 @@ router.post('/automation/retry/:logId', async (req: Request, res: Response) => {
     async publishContainer(userId: string, containerId: string) {
       const c = await instagramContext(userId);
       if (c.error) return { ok: false as const, code: c.error.code, message: c.error.message, retryable: false, outcome: 'definitive' as const };
-      const res = await instagramBusinessPlatform.publishCreatedContainer(containerId, c.ctx);
+      if (!pool) return { ok:false as const,code:'DATABASE_UNAVAILABLE',message:'Database unavailable',retryable:true,outcome:'definitive' as const };
+      let providerResult: Awaited<ReturnType<typeof instagramBusinessPlatform.publishCreatedContainer>> | undefined;
+      const quotaResult = await publishWithinQuota(pool, userId, containerId, 'instagram', async () => {
+        providerResult = await instagramBusinessPlatform.publishCreatedContainer(containerId, c.ctx);
+        return providerResult.ok ? { status:'published',platformPostId:providerResult.mediaId }
+          : { status:'failed',error:providerResult.message,retryable:providerResult.retryable || providerResult.outcome==='unknown' };
+      });
+      const res = providerResult || { ok:false as const,code:'PUBLISHING_QUOTA',message:quotaResult.error || 'Publishing is unavailable',retryable:Boolean(quotaResult.retryable),outcome:'definitive' as const };
       if (res.ok) {
         await logIntegrationEvent({ userId, integrationSlug: 'instagram', eventType: 'post_published', status: 'success', response: { platformPostId: res.mediaId, containerId, via: 'autopilot' } });
       }

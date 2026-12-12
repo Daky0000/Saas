@@ -11,6 +11,7 @@ import { creditCatalog, creditFeature } from './creditCatalog.ts';
 import { buildPaystackService, PaymentError, type ConfigReader } from './paystackService.ts';
 import { buildCreditJobs, creditAllowance } from './creditJobs.ts';
 import { reserveRefund } from './creditRefunds.ts';
+import { failAIReservation, settleAIReservation } from './aiCreditReservations.ts';
 
 type Auth = { userId:string;role?:string };
 interface Deps { http?:Pick<typeof axios,'get'|'post'>;pool:Pool;getPlatformConfig:ConfigReader;requireAuth:(req:Request,res:Response)=>Auth|null;
@@ -164,9 +165,23 @@ export function registerCreditStoreRoutes(deps:Deps) {
       (SELECT COUNT(*) FROM credit_recharge_jobs WHERE status='unknown') AS unresolved_recharges,
       (SELECT COUNT(*) FROM credit_refunds WHERE status NOT IN ('processed','failed')) AS open_refunds,
       (SELECT COUNT(*) FROM paystack_event_inbox WHERE status='failed') AS failed_events,
-      (SELECT COUNT(*) FROM credit_incidents WHERE NOT resolved) AS incidents`);
+      (SELECT COUNT(*) FROM credit_incidents WHERE NOT resolved) AS incidents,
+      (SELECT COUNT(*) FROM ai_credit_reservations WHERE status='unknown' OR (status='submitted' AND updated_at<NOW()-INTERVAL '6 hours')) AS unresolved_generations,
+      (SELECT COUNT(*) FROM scheduled_agent_executions WHERE status IN ('failed','unknown')) AS failed_agent_runs`);
     const incidents=(await pool.query('SELECT * FROM credit_incidents WHERE NOT resolved ORDER BY created_at LIMIT 100')).rows;
-    return res.json({ success:true,metrics:rows[0],incidents });
+    const generations=(await pool.query("SELECT * FROM ai_credit_reservations WHERE status='unknown' OR (status='submitted' AND updated_at<NOW()-INTERVAL '6 hours') ORDER BY created_at LIMIT 100")).rows;
+    return res.json({ success:true,metrics:rows[0],incidents,generations });
+  });
+  route('post','/admin/credits/reservations/:id/resolve',true,async(req,res,auth)=>{
+    const body=z.object({ delivered:z.boolean(),actualCredits:z.number().int().min(0),reason:z.string().trim().min(10).max(300) }).parse(req.body);
+    const row=(await pool.query("SELECT * FROM ai_credit_reservations WHERE id=$1 AND (status='unknown' OR (status='submitted' AND updated_at<NOW()-INTERVAL '6 hours'))",[req.params.id])).rows[0];
+    if(!row) throw new CreditError('Only unresolved or stale provider submissions can be reconciled',409);
+    if(body.actualCredits>row.quantity || (!body.delivered && body.actualCredits!==0)) throw new CreditError('Invalid reconciliation amount');
+    await pool.query("INSERT INTO audit_logs(id,user_id,action,changes) VALUES($1,$2,'admin_generation_reconciliation_requested',$3::jsonb)",
+      [randomUUID(),auth.userId,JSON.stringify({reservationId:row.id,...body})]);
+    if(body.delivered) await settleAIReservation(pool,row.id,body.actualCredits,{actor:auth.userId,reason:body.reason});
+    else await failAIReservation(pool,row.id,new Error(body.reason),true);
+    return res.json({success:true});
   });
   route('post','/admin/credits/incidents/:id/resolve',true,async(req,res,auth)=>{
     const body=z.object({ action:z.enum(['unblock','write_off']),reason:z.string().trim().min(5).max(300) }).parse(req.body);

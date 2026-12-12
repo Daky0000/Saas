@@ -1,3 +1,4 @@
+import PreferenceMemoryPanel from './PreferenceMemoryPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart2,
@@ -1532,40 +1533,9 @@ function DesignSystemSection() {
   );
 }
 
-type LearnedItem = { id: string; kind: string; subject: string; note: string; created_at: string };
 
 /** What the agents have learned from the user's edits, deletions, reviews and feedback — removable. */
-function LearnedPreferences() {
-  const [items, setItems] = useState<LearnedItem[] | null>(null);
-  useEffect(() => {
-    fetch(`${getApiBaseUrl()}/api/ai/preferences`, { headers: authJson() })
-      .then((r) => (r.ok ? r.json() : null)).then((d) => setItems(Array.isArray(d?.preferences) ? d.preferences : [])).catch(() => setItems([]));
-  }, []);
-  const forget = (id: string) => {
-    setItems((list) => (list ?? []).filter((x) => x.id !== id));
-    void fetch(`${getApiBaseUrl()}/api/ai/preferences/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authJson() }).catch(() => undefined);
-  };
-  const icon: Record<string, string> = { like: '👍', dislike: '👎', change: '✏️', rule: '📌' };
-  return (
-    <div className="space-y-1.5 border-t border-line pt-2.5">
-      <p className="text-xs font-semibold text-ink">What I've learned about you</p>
-      <p className="text-[10.5px] text-muted">From your edits, deletions, reviews and 👍/👎 — every agent checks this before working. Remove anything that's wrong.</p>
-      {items === null ? <p className="text-[11px] text-muted">Loading…</p> : items.length === 0 ? (
-        <p className="text-[10.5px] text-faint">Nothing yet. Edit or delete a post, rate a reply, or tell me what you like.</p>
-      ) : (
-        <ul className="max-h-48 space-y-1 overflow-y-auto">
-          {items.map((it) => (
-            <li key={it.id} className="group flex items-start gap-1.5 rounded-lg bg-soft px-2 py-1 text-[10.5px] text-ink">
-              <span className="shrink-0">{icon[it.kind] ?? '•'}</span>
-              <span className="min-w-0 flex-1 break-words">{it.note}</span>
-              <button type="button" onClick={() => forget(it.id)} aria-label="Forget this" className="shrink-0 text-faint hover:text-red-500"><X size={11} /></button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
+function LearnedPreferences() { return <PreferenceMemoryPanel />; }
 
 /** 👍 / 👎 under a reply or a post; 👎 asks what to change. Saved to the user's preference memory. */
 function FeedbackButtons({ subject, about, refId }: { subject: 'reply' | 'post'; about: string; refId?: string }) {

@@ -89,6 +89,7 @@ const PLAN_CREDITS: Record<string, string> = {
 };
 
 function getCredits(plan: PricingPlan) {
+  if (plan.creditsPerMonth !== undefined) return `${plan.creditsPerMonth.toLocaleString()} credits / mo`;
   const key = plan.name.toLowerCase();
   for (const [k, v] of Object.entries(PLAN_CREDITS)) {
     if (key.includes(k)) return v;
@@ -128,7 +129,7 @@ const FAQS = [
   },
   {
     q: 'How do AI credits work?',
-    a: 'Every plan includes a monthly allowance of AI credits. Generating a post or caption uses 1 credit, standard AI images use 5 credits, and HD/video generations use 15–30 credits.',
+    a: 'Every plan includes a monthly allowance of AI credits. Text costs depend on model usage; image and video costs depend on the selected model. Review the displayed credit price before generating.',
   },
   {
     q: 'What happens if I run out of AI credits?',

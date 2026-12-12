@@ -2,6 +2,13 @@ import type { Pool } from 'pg';
 
 export async function runCreditMigrations(pool: Pool) {
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS ai_credit_reservations (
+      id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),quantity INTEGER NOT NULL CHECK(quantity>0),
+      reason TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('prepared','submitted','settled','released','unknown')),
+      actual_credits INTEGER,meta JSONB NOT NULL DEFAULT '{}',last_error TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS ai_credit_reservations_status ON ai_credit_reservations(status,updated_at);
     CREATE TABLE IF NOT EXISTS credit_packs (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
       credits INTEGER NOT NULL CHECK(credits>0), price_usd NUMERIC(12,2) NOT NULL CHECK(price_usd>0),
@@ -23,10 +30,22 @@ export async function runCreditMigrations(pool: Pool) {
     ALTER TABLE paystack_orders ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ;
     ALTER TABLE user_credits ADD COLUMN IF NOT EXISTS reserved_credits INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE user_credits ADD COLUMN IF NOT EXISTS spending_blocked BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE user_credits ADD COLUMN IF NOT EXISTS allowance_limit INTEGER;
+    UPDATE user_credits u SET allowance_limit=GREATEST(credits-purchased_credits,
+      COALESCE((SELECT p.credits_per_month FROM subscriptions s JOIN pricing_plans p ON p.id=s.plan_id
+        WHERE s.user_id=u.user_id AND s.status IN ('active','trialing') AND (s.current_period_end IS NULL OR s.current_period_end>NOW()) LIMIT 1),100))
+      WHERE allowance_limit IS NULL;
+    ALTER TABLE user_credits ADD COLUMN IF NOT EXISTS allowance_limit INTEGER;
+    UPDATE user_credits u SET allowance_limit=GREATEST(credits-purchased_credits,
+      COALESCE((SELECT p.credits_per_month FROM subscriptions s JOIN pricing_plans p ON p.id=s.plan_id
+        WHERE s.user_id=u.user_id AND s.status IN ('active','trialing') AND (s.current_period_end IS NULL OR s.current_period_end>NOW()) LIMIT 1),100))
+      WHERE allowance_limit IS NULL;
     ALTER TABLE paystack_sandbox_accounts ADD COLUMN IF NOT EXISTS purchased_credits INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE paystack_sandbox_accounts ADD COLUMN IF NOT EXISTS reserved_credits INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE paystack_sandbox_accounts ADD COLUMN IF NOT EXISTS spending_blocked BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE paystack_sandbox_accounts ADD COLUMN IF NOT EXISTS reset_date TIMESTAMPTZ;
+    ALTER TABLE paystack_sandbox_accounts ADD COLUMN IF NOT EXISTS allowance_limit INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE paystack_sandbox_accounts ADD COLUMN IF NOT EXISTS allowance_limit INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE IF NOT EXISTS credit_lots (
       id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),mode TEXT NOT NULL CHECK(mode IN ('live','test')),
       order_reference TEXT UNIQUE REFERENCES paystack_orders(reference),quantity INTEGER NOT NULL CHECK(quantity>0),
@@ -71,6 +90,11 @@ export async function runCreditMigrations(pool: Pool) {
       mode TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'reserved',provider_refund_id TEXT,
       admin_id TEXT,reason TEXT NOT NULL,last_error TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS ai_generation_steps(
+      id TEXT PRIMARY KEY,user_id TEXT NOT NULL,reservation_id TEXT,status TEXT NOT NULL,result JSONB,actual_credits INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS credit_events_generation_key ON credit_events(user_id,mode,(meta->>'idempotency_key')) WHERE meta ? 'idempotency_key';
     CREATE TABLE IF NOT EXISTS paystack_event_inbox (
       id TEXT PRIMARY KEY,mode TEXT NOT NULL,event_name TEXT NOT NULL,payload JSONB NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,

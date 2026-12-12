@@ -54,13 +54,13 @@ export async function getUserSaaSContext(userId: string): Promise<string> {
     }
 
     const { rows: planRows } = await dbQuery(
-      `SELECT pp.name FROM subscriptions s JOIN pricing_plans pp ON pp.id = s.plan_id WHERE s.user_id = $1 AND s.status IN ('active','trialing') ORDER BY s.created_at DESC LIMIT 1`,
+      `SELECT pp.name FROM subscriptions s JOIN pricing_plans pp ON pp.id = s.plan_id WHERE s.user_id = $1 AND s.status IN ('active','trialing') AND (s.current_period_end IS NULL OR s.current_period_end>NOW()) ORDER BY s.created_at DESC LIMIT 1`,
       [userId]
     );
     if (planRows[0]) parts.push(`Subscription plan: ${(planRows[0] as any).name}`);
 
     const { rows: creditRows } = await dbQuery(
-      `SELECT balance FROM user_credits WHERE user_id = $1 LIMIT 1`,
+      `SELECT GREATEST(0, credits-reserved_credits) AS balance FROM user_credits WHERE user_id = $1 LIMIT 1`,
       [userId]
     );
     if (creditRows[0]) parts.push(`AI credits remaining: ${(creditRows[0] as any).balance}`);

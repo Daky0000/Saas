@@ -234,7 +234,7 @@ export default function ConnectorSyncDashboard({ onBack }: { onBack?: () => void
             )}
             <div>
               <h1 className="text-xl font-bold text-gray-900">Sync Dashboard</h1>
-              <p className="text-xs text-gray-400 mt-0.5">Monitor and manage data sync jobs across all connectors.</p>
+              <p className="text-xs text-gray-400 mt-0.5">Connector sync is unavailable. Saved jobs do not synchronize data.</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -247,7 +247,7 @@ export default function ConnectorSyncDashboard({ onBack }: { onBack?: () => void
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
             <button
-              onClick={() => setShowNewJob(v => !v)}
+              disabled title="Connector sync is not available yet" onClick={() => setShowNewJob(v => !v)}
               className="flex items-center gap-2 px-4 py-2 bg-[#2563EB] text-white rounded-lg text-sm font-medium hover:bg-[#4a5be8] transition-colors"
             >
               <Plus className="w-4 h-4" /> New Job
@@ -431,8 +431,7 @@ export default function ConnectorSyncDashboard({ onBack }: { onBack?: () => void
                     )}
                     <button
                       onClick={() => triggerRun(job.id)}
-                      disabled={triggering === job.id}
-                      title="Run now"
+                      disabled title="Connector sync is not available yet"
                       className="p-1.5 text-gray-400 hover:text-[#2563EB] hover:bg-indigo-50 rounded-lg transition-colors"
                     >
                       {triggering === job.id

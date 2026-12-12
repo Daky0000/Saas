@@ -30,14 +30,14 @@ export const PLAN_QUOTA_BY_TIER: Record<string, PlanQuotaLimits> = {
     approval_links: 5,
   },
   starter: {
-    social_accounts: 10,
+    social_accounts: 3,
     automations: 15,
     agent_schedules: 10,
     outbound_webhooks: 10,
     approval_links: 50,
   },
   growth: {
-    social_accounts: 25,
+    social_accounts: 10,
     automations: 50,
     agent_schedules: 30,
     outbound_webhooks: 25,
@@ -87,7 +87,8 @@ export function resolvePlanTierKey(planName: string | null | undefined): PlanTie
 }
 
 export function resolvePlanQuotaLimits(planName: string | null | undefined): PlanQuotaLimits {
-  return PLAN_QUOTA_BY_TIER[resolvePlanTierKey(planName)];
+  const limits = PLAN_QUOTA_BY_TIER[resolvePlanTierKey(planName)];
+  return /scale/i.test(planName || '') ? { ...limits,social_accounts:Number.MAX_SAFE_INTEGER } : limits;
 }
 
 export async function checkPlanQuota(

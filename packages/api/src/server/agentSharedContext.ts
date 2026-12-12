@@ -25,23 +25,14 @@ import { logger } from '../logger.ts';
 //    compiled_skill briefs in sync with user_memories edits.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Personalization cache: every agent decision starts from this context, so
-// it's assembled once and reused for 10 minutes. Anything that changes
-// personalization (memory CRUD, brand-profile save, image likes) calls
-// invalidateSharedContext so agents see the change immediately.
-const contextCache = new Map<string, { context: string; expires: number }>();
-const CONTEXT_TTL_MS = 10 * 60 * 1000;
-
-export function invalidateSharedContext(userId: string): void {
-  contextCache.delete(userId);
-}
+// Personalization is loaded on every task, including edits made on another replica.
+export function invalidateSharedContext(_userId: string): void { /* No cached personalization to invalidate. */ }
 
 // A newly learned like/dislike reaches every agent on its next task.
 onPreferenceChange(invalidateSharedContext);
 
-export async function buildSharedAgentContext(userId: string): Promise<string> {
-  const cached = contextCache.get(userId);
-  if (cached && cached.expires > Date.now()) return cached.context;
+export async function buildSharedAgentContext(userId: string, purpose:'text'|'image'|'video'='text'): Promise<string> {
+  // Read memory on every task so edits from another server instance apply immediately.
 
   const parts: string[] = [];
   const safe = async (fn: () => Promise<void>) => { try { await fn(); } catch { /* section skipped */ } };
@@ -162,7 +153,7 @@ export async function buildSharedAgentContext(userId: string): Promise<string> {
   // Personalization memories — the "About you" data every agent must respect.
   await safe(async () => {
     const { rows } = await dbQuery(
-      `SELECT category, title, content FROM user_memories WHERE user_id=$1 AND title <> '🌐 Full Scraped Memory'
+      `SELECT category, title, content FROM user_memories WHERE user_id=$1 AND category NOT IN ('image_reference','image','visual_reference') AND title <> '🌐 Full Scraped Memory'
        ORDER BY category, sort_order, created_at LIMIT 12`,
       [userId]
     );
@@ -178,19 +169,21 @@ export async function buildSharedAgentContext(userId: string): Promise<string> {
 
   // What the user taught the image generators: example designs' style, image rules, saved products/people/places.
   await safe(async () => {
+    if(purpose!=='image')return;
     const block = tasteBlock(await loadTaste(dbQuery as any, userId));
     if (block) parts.push(block.replace(/^## /, ''));
   });
 
   // What the user likes and doesn't, learned from edits, deletions, reviews and feedback.
   await safe(async () => {
-    const prefs = await listPreferences(dbQuery as any, userId, 25);
+    const prefs = await listPreferences(dbQuery as any, userId, 100, purpose);
     const block = preferencesBlock(prefs, 25);
     if (block) parts.push(block.replace(/^## /, ''));
   });
 
-  // Liked-image style profile — the user's visual taste.
+  // Liked-image style profile is read only for image work.
   await safe(async () => {
+    if(purpose!=='image')return;
     const { rows } = await dbQuery(
       `SELECT m.model, m.prompt FROM mcp_media_likes l JOIN mcp_media m ON m.id=l.media_id
        WHERE l.user_id=$1 ORDER BY l.created_at DESC LIMIT 3`,
@@ -200,10 +193,6 @@ export async function buildSharedAgentContext(userId: string): Promise<string> {
   });
 
   const context = parts.join('\n');
-  contextCache.set(userId, { context, expires: Date.now() + CONTEXT_TTL_MS });
-  if (contextCache.size > 2000) {
-    for (const [k, v] of contextCache) if (v.expires < Date.now()) contextCache.delete(k);
-  }
   return context;
 }
 

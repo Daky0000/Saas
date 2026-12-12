@@ -1,3 +1,4 @@
+import { ensurePreferenceTable } from './preferenceMemory.ts';
 import { randomUUID } from 'crypto';
 import { logger } from '../logger.ts';
 import { ensureMagnificBrandKit, findId, findImageUrls, findString, getDesignSystem, saveDesignSystem, type DesignSystem } from './designSystem.ts';
@@ -94,6 +95,13 @@ export async function addStyleExample(query: Query, userId: string, url: string,
 export async function removeStyleExample(query: Query, userId: string, id: string): Promise<void> {
   await ensureTasteTables(query);
   await query(`DELETE FROM user_style_examples WHERE user_id=$1 AND id=$2`, [userId, id]);
+  await ensurePreferenceTable(query);
+  await query('DELETE FROM user_preference_memory WHERE user_id=$1 AND ref_id=$2',[userId,id]);
+  await query('DELETE FROM user_style_profile WHERE user_id=$1',[userId]);
+  // Rebuild the provider kit so a removed reference cannot remain active in it.
+  if(await getDesignSystem(query,userId))await query('UPDATE user_design_systems SET magnific_kit_id=NULL,magnific_kit_hash=NULL WHERE user_id=$1',[userId]);
+  await query('UPDATE user_style_examples SET in_kit=false WHERE user_id=$1',[userId]);
+  await query('UPDATE user_image_rules SET synced=false WHERE user_id=$1',[userId]);
 }
 
 /** A vision model's summary of what the examples have in common (refreshed when the set changes). */
@@ -129,7 +137,7 @@ export async function refreshStyleSummary(query: Query, userId: string, describe
 export async function getStyleSummary(query: Query, userId: string): Promise<string> {
   try {
     await ensureTasteTables(query);
-    const { rows } = await query(`SELECT summary FROM user_style_profile WHERE user_id=$1`, [userId]);
+    const { rows } = await query(`SELECT summary FROM user_style_profile WHERE user_id=$1 AND examples_key=(SELECT COALESCE(string_agg(id,',' ORDER BY id),'') FROM user_style_examples WHERE user_id=$1)`, [userId]);
     return String(rows[0]?.summary || '');
   } catch { return ''; }
 }
@@ -228,6 +236,19 @@ export async function createLibraryAsset(query: Query, userId: string, input: { 
     [id, userId, type, name, String(input.description || '').slice(0, 1000), JSON.stringify(images), libId],
   );
   return (await listLibraryAssets(query, userId)).find((a) => a.id === id)!;
+}
+
+export async function editLibraryAsset(query:Query,userId:string,id:string,input:any,mcp?:McpCaller):Promise<boolean> {
+  await ensureTasteTables(query);
+  const existing=(await listLibraryAssets(query,userId)).find(asset=>asset.id===id);
+  if(!existing)return false;
+  const name=assetName(input.name ?? existing.name);
+  const images=(Array.isArray(input.images)?input.images:existing.images).map(String).filter((url:string)=>/^https:\/\//i.test(url)).slice(0,6);
+  if(!name || !images.length)throw new Error('A name and at least one HTTPS reference image are required.');
+  const description=String(input.description ?? existing.description).slice(0,1000);
+  await query('UPDATE user_library_assets SET name=$3,description=$4,images=$5::jsonb,magnific_library_id=NULL WHERE id=$1 AND user_id=$2',[id,userId,name,description,JSON.stringify(images)]);
+  if(mcp && existing.magnific_library_id)await mcp('library_delete',{id:Number(existing.magnific_library_id)}).catch(()=>undefined);
+  return true;
 }
 
 export async function removeLibraryAsset(query: Query, userId: string, id: string, mcp?: McpCaller): Promise<void> {
@@ -357,7 +378,10 @@ export async function generateTastefulImage(params: {
   const taste = params.taste ?? await loadTaste(params.query, params.userId);
   await syncTasteToMagnific(params.query, params.userId, params.mcp);
   const fresh = await loadTaste(params.query, params.userId);
-  const used = assetsIn(params.prompt, fresh.assets, params.assetNames).filter((a) => a.magnific_library_id);
+  const requestedAssets = assetsIn(params.prompt, fresh.assets, params.assetNames);
+  // Use the direct image-reference path when provider-library synchronization is unavailable.
+  if(requestedAssets.some(asset=>!asset.magnific_library_id))return null;
+  const used = requestedAssets;
   const styleRefs = fresh.examples.filter((e) => e.magnific_creation_id).slice(0, 4).map((e) => ({ type: 'style', identifier: e.magnific_creation_id! }));
   const assetRefs = used.slice(0, 4).map((a) => ({ type: a.type, identifier: String(a.magnific_library_id) }));
   const quality = params.mode === 'quality';

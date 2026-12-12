@@ -2,13 +2,13 @@ import axios from 'axios';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { config } from '../config.ts';
-import { addPurchase } from './creditAccounting.ts';
+import { addPurchase, creditAllowance, reconcilePlanAllowance } from './creditAccounting.ts';
 import { quotedPack, creditFeature } from './creditCatalog.ts';
 import { encryptIntegrationSecret } from '../integration-helpers.ts';
 
 export type PaymentMode = 'test' | 'live';
 export type ConfigReader = (platform: string) => Promise<Record<string, string>>;
-export interface PaystackConfig { mode: PaymentMode; secretKey: string; publicKey: string; currency: string; fxRate: number }
+export interface PaystackConfig { mode: PaymentMode; secretKey: string; publicKey: string; currency: string; fxRate: number; signingSecret?: string }
 export class PaymentError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
@@ -28,7 +28,11 @@ export function resolvePaystackConfig(saved: Record<string, string>, modeOverrid
   if (!['GHS', 'NGN', 'ZAR', 'KES', 'USD', 'XOF'].includes(currency) || !Number.isFinite(fxRate) || fxRate <= 0) {
     throw new PaymentError('Configure a supported currency and a positive conversion rate');
   }
-  return { mode, secretKey, publicKey, currency, fxRate };
+  return { mode, secretKey, publicKey, currency, fxRate, signingSecret:saved[`${prefix}SigningSecret`] || process.env[`PAYSTACK_${envPrefix}_SIGNING_SECRET`] || undefined };
+}
+
+export function checkoutCurrencyReady(cfg: PaystackConfig, saved: Record<string,string>) {
+  return cfg.mode !== 'live' || cfg.currency === 'USD' || Boolean(saved.fxRate || process.env.PAYSTACK_FX_RATE);
 }
 
 export async function getPaystackConfig(read: ConfigReader, mode?: PaymentMode) {
@@ -39,6 +43,23 @@ export function verifyPaystackSignature(raw: Buffer, signature: string, secret: 
   if (!/^[a-f0-9]{128}$/i.test(signature)) return false;
   const expected = createHmac('sha512', secret).update(raw).digest();
   return timingSafeEqual(expected, Buffer.from(signature, 'hex'));
+}
+
+/** Timestamped signatures support signing-secret rotation without accepting a legacy-header downgrade. */
+export function verifyPaystackSigningHeader(raw:Buffer,header:string,secret:string,now=Date.now()):boolean {
+  if(!secret.startsWith('whsec_') || header.length>4096)return false;
+  const fields=header.split(',').map(part=>part.trim());
+  const timestamps=fields.filter(part=>part.startsWith('t='));
+  if(timestamps.length!==1)return false;
+  const timestamp=timestamps[0].slice(2);
+  if(!/^\d+$/.test(timestamp) || Math.abs(now/1000-Number(timestamp))>300)return false;
+  const expected=createHmac('sha512',secret).update(timestamp+'.').update(raw).digest();
+  return fields.filter(part=>part.startsWith('v1=')).some(part=>{
+    const value=part.slice(3),colon=value.indexOf(':');
+    if(colon<1 || !value.slice(0,colon).startsWith('whk_'))return false;
+    const signature=value.slice(colon+1);
+    return /^[a-f0-9]{128}$/.test(signature) && timingSafeEqual(expected,Buffer.from(signature,'hex'));
+  });
 }
 
 export interface PaymentOrder {
@@ -72,6 +93,7 @@ export function buildPaystackService({ pool, readConfig, http = axios }: { pool:
     if (saved._enabled === 'false') throw new PaymentError('Paystack checkout is disabled', 503);
     const cfg = resolvePaystackConfig(saved);
     if (!cfg) throw new PaymentError('Configure Paystack credentials in Admin > Payments', 503);
+    if (!checkoutCurrencyReady(cfg,saved)) throw new PaymentError('Set an explicit USD conversion rate before enabling live checkout',503);
     const { rows: users } = await pool.query<{ email: string; role: string; status: string }>('SELECT email, role, status FROM users WHERE id=$1', [userId]);
     const user = users[0];
     if (!user || user.status !== 'active') throw new PaymentError('Account is not active', 403);
@@ -131,9 +153,11 @@ export function buildPaystackService({ pool, readConfig, http = axios }: { pool:
       if (locked.kind === 'credits') {
         await addPurchase(client,locked);
       } else if (locked.mode === 'test') {
-        await client.query(`INSERT INTO paystack_sandbox_accounts(user_id,plan_id,current_period_end)
-          VALUES ($1,$2,NOW()+$3::interval) ON CONFLICT(user_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,current_period_end=EXCLUDED.current_period_end`,
-          [locked.user_id,locked.plan_id,locked.billing_period === 'yearly' ? '1 year' : '1 month']);
+        const previous = (await client.query('SELECT * FROM paystack_sandbox_accounts WHERE user_id=$1 FOR UPDATE',[locked.user_id])).rows[0] || null;
+        await client.query('UPDATE paystack_orders SET previous_subscription=$2::jsonb WHERE reference=$1',[locked.reference,JSON.stringify(previous)]);
+        await client.query(`INSERT INTO paystack_sandbox_accounts(user_id,plan_id,current_period_end,payment_reference)
+          VALUES ($1,$2,NOW()+$3::interval,$4) ON CONFLICT(user_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,current_period_end=EXCLUDED.current_period_end,payment_reference=EXCLUDED.payment_reference`,
+          [locked.user_id,locked.plan_id,locked.billing_period === 'yearly' ? '1 year' : '1 month',locked.reference]);
       } else {
         await activatePlan(client,locked);
       }
@@ -157,7 +181,7 @@ export function buildPaystackService({ pool, readConfig, http = axios }: { pool:
 
   async function verify(reference: string, userId?: string) {
     const order = await orderByReference(reference, userId);
-    if(order.fulfilled_at) return { fulfilled:order.status!=='refunded',status:order.status,mode:order.mode,replay:true };
+    if(order.fulfilled_at) return { fulfilled:order.status==='successful',status:order.status,mode:order.mode,replay:true };
     const cfg = await getPaystackConfig(readConfig, order.mode);
     if (!cfg) throw new PaymentError(`Configure Paystack ${order.mode} credentials to verify this order`, 503);
     const response = await http.get(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, { headers: { Authorization: `Bearer ${cfg.secretKey}` }, timeout: 15_000 });
@@ -174,6 +198,10 @@ export function buildPaystackService({ pool, readConfig, http = axios }: { pool:
 }
 
 async function activatePlan(client: PoolClient, order: PaymentOrder) {
+  await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [order.user_id]);
+  const previousAllowance = await creditAllowance(client, order.user_id);
+  const previous = (await client.query('SELECT * FROM subscriptions WHERE user_id=$1 FOR UPDATE', [order.user_id])).rows[0] || null;
+  await client.query('UPDATE paystack_orders SET previous_subscription=$2::jsonb WHERE reference=$1', [order.reference, JSON.stringify(previous)]);
   // Plans are prepaid periods. Renewal requires another verified checkout; no recurring debit is implied.
   await client.query(`INSERT INTO subscriptions(id,user_id,plan_id,status,current_period_start,current_period_end,updated_at)
     VALUES($1,$2,$3,'active',NOW(),NOW()+$4::interval,NOW())
@@ -182,4 +210,6 @@ async function activatePlan(client: PoolClient, order: PaymentOrder) {
       THEN subscriptions.current_period_end ELSE NOW() END)+$4::interval,cancel_at_period_end=false,canceled_at=NULL,updated_at=NOW()`,
     [randomUUID(),order.user_id,order.plan_id,order.billing_period === 'yearly' ? '1 year' : '1 month']);
   await client.query('UPDATE users SET plan_id=$1 WHERE id=$2', [order.plan_id,order.user_id]);
+  await client.query('UPDATE subscriptions SET payment_reference=$2 WHERE user_id=$1', [order.user_id, order.reference]);
+  await reconcilePlanAllowance(client, order.user_id, previousAllowance);
 }

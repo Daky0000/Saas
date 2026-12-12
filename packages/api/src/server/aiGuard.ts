@@ -175,6 +175,8 @@ export const DEFAULT_TOOL_RULES: Record<string, ToolRule> = {
   update_task_status: { risk: 'write', perTurn: 10, maxArgChars: 1_000 },
   schedule_post: { risk: 'external', perTurn: 5, maxArgChars: 20_000 },
   create_posts_batch: { risk: 'spend', perTurn: 1, maxArgChars: 30_000 },
+  get_visual_memory: {risk:'read',perTurn:2,maxArgChars:100},
+  create_campaign: { risk: 'write', perTurn: 1, maxArgChars: 10000 },
   magnific_one_generate: { risk: 'spend', perTurn: 2, maxArgChars: 6_000 },
   magnific_generate_image: { risk: 'spend', perTurn: 3, maxArgChars: 6_000 },
   magnific_edit_image: { risk: 'spend', perTurn: 3, maxArgChars: 6_000 },
