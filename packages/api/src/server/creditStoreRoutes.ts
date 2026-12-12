@@ -51,8 +51,8 @@ export function registerCreditStoreRoutes(deps:Deps) {
     const { cfg,...catalog }=await creditCatalog(pool,read);
     return res.json({ success:true,...catalog,paymentAvailable:catalog.paymentAvailable && (catalog.mode==='live'||auth.role==='admin'),rechargeAvailable:catalog.rechargeAvailable && (catalog.mode==='live'||auth.role==='admin') });
   });
-  route('get','/credits/balance',false,async(_req,res,auth)=>{
-    const catalog=await creditCatalog(pool,read);const mode=catalog.mode==='test'&&auth.role==='admin'?'test':'live';
+  route('get','/credits/balance',false,async(req,res,auth)=>{
+    const mode:CreditMode=req.query.mode==='test' && auth.role==='admin'?'test':'live';
     const balance=await account(pool,auth.userId,mode==='live'?await creditAllowance(pool,auth.userId):0,mode);
     const agreement=(await pool.query('SELECT * FROM credit_recharge_agreements WHERE user_id=$1 AND mode=$2',[auth.userId,mode])).rows[0];
     return res.json({ success:true,...balance,mode,reset_date:balance.resetDate,auto_recharge:agreement?.enabled||false,auto_recharge_pack:agreement?.pack_id||'starter',
@@ -73,7 +73,7 @@ export function registerCreditStoreRoutes(deps:Deps) {
     return res.json({ success:true,...page(rows,limit) });
   });
   route('get','/credits/history',false,async(req,res,auth)=>{
-    const catalog=await creditCatalog(pool,read);const mode=catalog.mode==='test'&&auth.role==='admin'?'test':'live';const before=cursor(req.query.cursor);const limit=25;
+    const mode:CreditMode=req.query.mode==='test'&&auth.role==='admin'?'test':'live';const before=cursor(req.query.cursor);const limit=25;
     const { rows }=await pool.query(`SELECT * FROM credit_events WHERE user_id=$1 AND mode=$2 ${before?'AND (created_at,id)<($3::timestamptz,$4)':''} ORDER BY created_at DESC,id DESC LIMIT ${limit+1}`,[auth.userId,mode,...(before?[before.at,before.id]:[])]);
     const result=page(rows,limit);return res.json({ success:true,...result,entries:result.items });
   });

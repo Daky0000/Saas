@@ -1,3 +1,4 @@
+import { notifyCreditsChanged } from '../CreditBadge';
 import { useState } from 'react';
 import { Zap } from 'lucide-react';
 import { ManagedUser } from '../../types/admin';
@@ -20,12 +21,13 @@ const GrantCreditsModal = ({ user, onClose, onGrant }: GrantCreditsModalProps) =
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const n = parseInt(amount, 10);
-    if (!n || n <= 0) { setError('Enter a valid amount'); return; }
+    const n = Number(amount);
+    if (!Number.isSafeInteger(n) || n<1 || n>100000000) { setError('Enter 1–100,000,000 whole credits'); return; }
     setLoading(true);
     setError(null);
     try {
       await onGrant(user.id, n);
+      notifyCreditsChanged();
       setSuccess(true);
       setTimeout(onClose, 1200);
     } catch (err) {
@@ -73,6 +75,8 @@ const GrantCreditsModal = ({ user, onClose, onGrant }: GrantCreditsModalProps) =
             <input
               type="number"
               min="1"
+              max="100000000"
+              step="1"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="e.g. 200"

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
+import axios from 'axios';
 import request from 'supertest';
 
 const enabled=Boolean(process.env.TEST_DATABASE_URL)&&process.env.DATABASE_URL===process.env.TEST_DATABASE_URL;
@@ -26,6 +27,8 @@ test('campaign E2E: exact daily batches, invalid-copy recovery, no duplicate dra
   await pool.query("INSERT INTO user_memories(user_id,category,title,content) VALUES($1,'business','Company','A Ghanaian skincare brand. Refill service available in Accra. Use only verified facts.')",[userId]);
   let writes=0,rejected=false;
   const realFetch=globalThis.fetch;
+  const realPost=axios.post,realGet=axios.get;
+  let previousMagnific:any=null,changedMagnific=false;
   globalThis.fetch=(async(url:any,init:any)=>{
     if(!String(url).includes('/chat/completions'))throw new Error(`Unexpected external request in campaign test: ${new URL(String(url)).hostname}`);
     const body=JSON.parse(init.body),system=String(body.messages[0]?.content || ''),prompt=String(body.messages.at(-1)?.content || '');
@@ -44,9 +47,9 @@ test('campaign E2E: exact daily batches, invalid-copy recovery, no duplicate dra
     assert.equal(quote.status,201,JSON.stringify(quote.body));assert.equal(quote.body.campaign.spec.total,24);
     const id=quote.body.campaign.id;
     assert.equal((await request(app).post(`/api/ai/campaigns/${id}/start`).send({})).status,400);
-    const waitFor=async(predicate:(row:any)=>boolean)=>{
+    const waitFor=async(predicate:(row:any)=>boolean,campaignId=id)=>{
       for(let i=0;i<200;i++) {
-        const row=(await request(app).get(`/api/ai/campaigns/${id}`)).body.campaign;
+        const row=(await request(app).get(`/api/ai/campaigns/${campaignId}`)).body.campaign;
         if(predicate(row))return row;
         await new Promise(resolve=>setTimeout(resolve,100));
       }
@@ -66,8 +69,43 @@ test('campaign E2E: exact daily batches, invalid-copy recovery, no duplicate dra
     assert.equal(completed.credits_used,24*socialCopyCredits());
     const events=(await pool.query("SELECT COUNT(*)::int AS n FROM credit_events WHERE user_id=$1 AND reason='chat_post_copy'",[userId])).rows[0].n;
     assert.equal(events,24);
+
+    // A forbidden media submission must release its hold and resume after configuration changes.
+    previousMagnific=(await pool.query("SELECT config,enabled FROM platform_configs WHERE platform='magnific'")).rows[0];
+    await pool.query("INSERT INTO platform_configs(platform,config,enabled) VALUES('magnific',$1::jsonb,true) ON CONFLICT(platform) DO UPDATE SET config=EXCLUDED.config,enabled=true",[JSON.stringify({apiKey:'fixture-key'})]);
+    changedMagnific=true;
+    let blocked=true,submissions=0;
+    (axios as any).post=async(url:string,...args:any[])=>{
+      if(String(url).includes('/v1/ai/')){submissions++;return blocked?{status:403,data:{message:'Tool permission blocked'}}:{status:202,data:{data:{task_id:randomUUID()}}};}
+      return (realPost as any)(url,...args);
+    };
+    (axios as any).get=async(url:string,...args:any[])=>{
+      if(String(url).includes('/v1/ai/'))return {status:200,data:{data:{status:'COMPLETED',generated:['https://example.test/generated.png']}}};
+      return (realGet as any)(url,...args);
+    };
+    const imageQuote=await request(app).post('/api/ai/campaigns').send({name:'Image recovery',brief:'Explain the verified refill service with image posts',days:1,posts_per_day:2,platforms:['facebook'],formats:['single_image']});
+    assert.equal(imageQuote.status,201);
+    const imageId=imageQuote.body.campaign.id;
+    await request(app).post(`/api/ai/campaigns/${imageId}/start`).send({confirm:true});
+    const paused=await waitFor(row=>row.status==='paused',imageId);
+    assert.match(paused.last_error,/403/);
+    assert.ok(paused.approved_at);
+    assert.equal((await helpers.ensureCreditAccount(userId)).reservedCredits,0);
+    assert.equal(submissions,2,'a permission rejection never triggers model fallback requests');
+    blocked=false;
+    assert.equal((await request(app).post(`/api/ai/campaigns/${imageId}/resume`).send({})).status,202);
+    const recovered=await waitFor(row=>row.status==='completed',imageId);
+    assert.equal(recovered.completed_posts,2);
+    assert.equal(submissions,4);
+    const images=(await pool.query("SELECT * FROM blog_posts WHERE user_id=$1 AND post_format='single_image'",[userId])).rows;
+    assert.equal(images.length,2,'recovery preserves existing drafts');
+    assert.ok(images.every(post=>post.featured_image && post.media_assets.length===1));
+    assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM credit_events WHERE user_id=$1 AND reason='chat_post_copy'",[userId])).rows[0].n,26,'copy is not charged again during media recovery');
+
   } finally {
     globalThis.fetch=realFetch;
+    axios.post=realPost;axios.get=realGet;
+    if(changedMagnific){if(previousMagnific)await pool.query("UPDATE platform_configs SET config=$1::jsonb,enabled=$2 WHERE platform='magnific'",[JSON.stringify(previousMagnific.config),previousMagnific.enabled]);else await pool.query("DELETE FROM platform_configs WHERE platform='magnific'");}
     if(priorKey===undefined)delete process.env.NVIDIA_API_KEY;else process.env.NVIDIA_API_KEY=priorKey;
     nvidia.invalidateNvidiaConfig();
     await pool.end();

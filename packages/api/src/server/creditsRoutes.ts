@@ -4,7 +4,7 @@ import express from 'express';
 import type { Router, Response } from 'express';
 import type { Request } from '../types/http.ts';
 import type { Pool } from 'pg';
-import { ensureCreditAccount, chargeAICredits, grantCredits } from '../ai-helpers.ts';
+import { ensureCreditAccount, chargeAICredits } from '../ai-helpers.ts';
 import { PaymentError, type ConfigReader } from './paystackService.ts';
 import { recordAuditLog } from '../link-metadata.ts';
 
@@ -47,11 +47,11 @@ export function registerCreditsRoutes({ requireAuth, requireAdmin, hasDatabase, 
   router.post('/credits/admin/grant', async (req: Request, res: Response) => {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
-    if (!hasDatabase()) return res.json({ success: true });
+    if (!hasDatabase()) return res.status(503).json({ success: false,error:'Credit service unavailable' });
     const { user_id, email, amount } = req.body as { user_id?: string; email?: string; amount: number };
     const amt = Number(amount);
-    if ((!user_id && !email) || !Number.isInteger(amt) || amt < 1 || amt > 1_000_000) {
-      return res.status(400).json({ success: false, error: 'user_id or email, and a positive integer amount required' });
+    if ((!user_id && !email) || !Number.isInteger(amt) || amt < 1 || amt > 100_000_000) {
+      return res.status(400).json({ success: false, error: 'Provide user_id or email and an integer amount from 1 to 100,000,000' });
     }
     try {
       let resolvedId = user_id;
@@ -60,8 +60,8 @@ export function registerCreditsRoutes({ requireAuth, requireAdmin, hasDatabase, 
         if (!r.rows[0]) return res.status(404).json({ success: false, error: `No user found with email: ${email}` });
         resolvedId = r.rows[0].id;
       }
-      const balance = await grantCredits(resolvedId!, amt, 'admin_grant', { granted_by: (admin as any).id ?? 'admin' });
-      void recordAuditLog((admin as any).id, 'admin_credits_granted', [], { targetUserId: resolvedId, amount: amt });
+      const balance = await grant(pool,resolvedId!, amt, 'admin_grant', { granted_by: admin.userId });
+      void recordAuditLog(admin.userId, 'admin_credits_granted', [], { targetUserId: resolvedId, amount: amt });
       return res.json({ success: true, user_id: resolvedId, credits: balance });
     } catch (e: any) {
       return res.status(e instanceof PaymentError || e instanceof CreditError ? e.status : 500).json({ success: false, error: e instanceof PaymentError || e instanceof CreditError ? e.message : 'Unable to complete credit operation' });
@@ -72,10 +72,10 @@ export function registerCreditsRoutes({ requireAuth, requireAdmin, hasDatabase, 
   router.post('/credits/admin/grant-all', async (req: Request, res: Response) => {
     const admin = await requireAdmin(req, res);
     if (!admin) return;
-    if (!hasDatabase()) return res.json({ success: true, updated: 0 });
+    if (!hasDatabase()) return res.status(503).json({ success:false,error:'Credit service unavailable' });
     const amt = Number((req.body as { amount?: unknown })?.amount);
     if (!Number.isInteger(amt) || amt < 1 || amt > 1_000_000) {
-      return res.status(400).json({ success: false, error: 'amount must be a positive integer' });
+      return res.status(400).json({ success: false, error: 'amount must be an integer from 1 to 100,000,000' });
     }
     try {
       const { rows: users }=await pool.query('SELECT id FROM users ORDER BY id');

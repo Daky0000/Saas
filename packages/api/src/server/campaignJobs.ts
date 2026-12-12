@@ -22,7 +22,11 @@ export async function ensureCampaignTables(query:Query) {
     id TEXT PRIMARY KEY,campaign_id TEXT NOT NULL REFERENCES content_campaigns(id) ON DELETE CASCADE,
     offset_index INTEGER NOT NULL,action_id TEXT NOT NULL,args JSONB,status TEXT NOT NULL DEFAULT 'pending',
     UNIQUE(campaign_id,offset_index));
-    CREATE INDEX IF NOT EXISTS content_campaigns_due ON content_campaigns(status,lease_until)`);
+    CREATE INDEX IF NOT EXISTS content_campaigns_due ON content_campaigns(status,lease_until);
+    ALTER TABLE content_campaigns ADD COLUMN IF NOT EXISTS approved_credits INTEGER;
+    ALTER TABLE content_campaigns ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+    UPDATE content_campaigns c SET approved_credits=c.estimated_credits,approved_at=c.created_at
+      WHERE approved_at IS NULL AND EXISTS(SELECT 1 FROM content_campaign_batches b WHERE b.campaign_id=c.id)`);
 }
 export function buildCampaignJobs(deps:CampaignDeps) {
   const {query}=deps;
@@ -67,11 +71,14 @@ export function buildCampaignJobs(deps:CampaignDeps) {
         const done=result?.done===slots.length && !result?.failed && !result?.stopped;
         await query('UPDATE content_campaign_batches SET status=$2 WHERE id=$1',[batch.id,done?'done':'paused']);
         const credits=Number(result?.credits || 0);
+        const failedItems=(result?.items || []).filter((item:any)=>item.status==='failed');
+        const reason=result?.stopped || failedItems.find((item:any)=>item.error)?.error || 'Generation interrupted. Your completed work is saved.';
+        const attention=`${failedItems.length || slots.length-result?.done || slots.length} posts unfinished. ${reason} ${credits} credits used in this batch.`;
         await query(`UPDATE content_campaigns SET cursor=CASE WHEN $3 THEN $4 ELSE cursor END,
           credits_used=(SELECT COALESCE(SUM((a.result->>'credits')::int),0) FROM content_campaign_batches b JOIN chat_pending_actions a ON a.id=b.action_id WHERE b.campaign_id=$1),
           status=CASE WHEN status IN ('paused','cancelled') THEN status WHEN NOT $3 THEN 'paused' WHEN $4>=total THEN 'completed' ELSE 'queued' END,
           last_error=$5,lease_until=NULL,lease_token=NULL,updated_at=NOW() WHERE id=$1 AND lease_token=$2`,
-          [row.id,token,done,row.cursor+slots.length,done?null:result?.stopped || `Some posts need attention. ${credits} credits used in this batch.`]);
+          [row.id,token,done,row.cursor+slots.length,done?null:attention]);
       } catch(error) {
         await query("UPDATE content_campaigns SET status=CASE WHEN status='cancelled' THEN status ELSE 'paused' END,last_error=$3,lease_until=NULL,lease_token=NULL,updated_at=NOW() WHERE id=$1 AND lease_token=$2",
           [row.id,token,error instanceof Error?error.message:'Campaign batch failed']);
@@ -84,17 +91,21 @@ export function buildCampaignJobs(deps:CampaignDeps) {
   router.get('/',async(_req,res)=>{await ready();res.json({success:true,campaigns:(await query('SELECT * FROM content_campaigns WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100',[res.locals.campaignUser])).rows});});
   router.post('/',async(req,res)=>{try{res.status(201).json({success:true,campaign:await create(req.body,res.locals.campaignUser)});}catch(e){res.status(400).json({success:false,error:e instanceof Error?e.message:'Invalid campaign'});}});
   router.get('/:id',async(req,res)=>{
-    await ready();const campaign=(await query('SELECT * FROM content_campaigns WHERE id=$1 AND user_id=$2',[req.params.id,res.locals.campaignUser])).rows[0];
+    await ready();const campaign=(await query(`SELECT c.*,(SELECT COALESCE(SUM((a.result->>'done')::int),0) FROM content_campaign_batches b JOIN chat_pending_actions a ON a.id=b.action_id WHERE b.campaign_id=c.id) AS completed_posts FROM content_campaigns c WHERE c.id=$1 AND c.user_id=$2`,[req.params.id,res.locals.campaignUser])).rows[0];
     if(!campaign)return res.status(404).json({success:false,error:'Campaign not found'});
     const batches=(await query('SELECT b.*,a.result FROM content_campaign_batches b LEFT JOIN chat_pending_actions a ON a.id=b.action_id WHERE b.campaign_id=$1 ORDER BY offset_index DESC LIMIT 20',[campaign.id])).rows;
     return res.json({success:true,campaign,batches});
   });
   router.post('/:id/:operation',async(req,res)=>{
     const op=req.params.operation;if(!['start','pause','resume','cancel'].includes(op))return res.status(404).json({success:false,error:'Unknown campaign operation'});
-    if(['start','resume'].includes(op)&&req.body?.confirm!==true)return res.status(400).json({success:false,error:'Confirm the estimated cost before starting or resuming'});
-    await ready();const status=op==='pause'?'paused':op==='cancel'?'cancelled':'queued';
-    const result=await query(`UPDATE content_campaigns SET status=$3,updated_at=NOW(),last_error=NULL WHERE id=$1 AND user_id=$2
-      AND status NOT IN ('completed','cancelled') RETURNING id`,[req.params.id,res.locals.campaignUser,status]);
+    await ready();
+    const existing=(await query('SELECT approved_at FROM content_campaigns WHERE id=$1 AND user_id=$2',[req.params.id,res.locals.campaignUser])).rows[0];
+    if(['start','resume'].includes(op)&&req.body?.confirm!==true&&!existing?.approved_at)return res.status(400).json({success:false,error:'Confirm the estimated cost before starting'});
+    const status=op==='pause'?'paused':op==='cancel'?'cancelled':'queued';
+    const result=await query(`UPDATE content_campaigns SET status=$3,updated_at=NOW(),last_error=NULL,
+      approved_credits=CASE WHEN $4 THEN estimated_credits ELSE approved_credits END,
+      approved_at=CASE WHEN $4 THEN COALESCE(approved_at,NOW()) ELSE approved_at END WHERE id=$1 AND user_id=$2
+      AND status NOT IN ('completed','cancelled') RETURNING id`,[req.params.id,res.locals.campaignUser,status,['start','resume'].includes(op)&&req.body?.confirm===true]);
     if(!result.rows.length)return res.status(409).json({success:false,error:'Campaign is missing or already finished'});
     res.status(202).json({success:true,status});
     if(status==='queued')void tick().catch(e=>logger.error({err:e},'campaign_worker_failed'));

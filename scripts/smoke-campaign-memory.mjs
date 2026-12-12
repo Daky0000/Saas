@@ -19,6 +19,13 @@ await page.addInitScript(user=>{
 await page.route('**/api/**',async route=>{
   const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
   let data={success:true,data:[],organizations:[],notifications:[],memories:[],tasks:[],agents:[],credits:100000,integrations:[],platforms:[],posts:[],accounts:[],activities:[],designs:[],categories:[]};
+  if(path.endsWith('/blog/posts') && method==='GET')data={success:true,posts:[
+    {id:'image',title:'Product image',post_format:'single_image',social_platform:'instagram',source:'chat',status:'draft',featured_image:'/brand/lockup-on-light.png',content:'Image caption'},
+    {id:'carousel',title:'Helpful carousel',post_format:'carousel',social_platform:'instagram',source:'chat',status:'draft',content:'Carousel caption',media_assets:[{type:'image',url:'/brand/lockup-on-light.png'},{type:'image',url:'/brand/lockup-on-light.png'}]},
+    {id:'video',title:'Launch reel',post_format:'reel',social_platform:'instagram',source:'chat',status:'draft',content:'Reel caption',video_url:'https://example.test/reel.mp4'},
+    {id:'text',title:'Short text',post_format:'text',social_platform:'facebook',source:'chat',status:'draft',content:'A text-only update'},
+    {id:'article',title:'WordPress article',source:'wordpress',status:'draft',content:'An article'}
+  ]};
   if(path==='/api/auth/me')data={success:true,user};
   if(path==='/api/ai/campaigns' && method==='POST') {
     const input=request.postDataJSON();assert.equal(input.as_draft,true);
@@ -29,7 +36,8 @@ await page.route('**/api/**',async route=>{
   else if(path==='/api/ai/campaigns/campaign')data={success:true,campaign,batches:[]};
   else if(path.startsWith('/api/ai/campaigns/campaign/') && method==='POST') {
     const operation=path.split('/').at(-1);operations.push(operation);
-    if(['start','resume'].includes(operation))assert.equal(request.postDataJSON().confirm,true);
+    if(['start','resume'].includes(operation))assert.ok(request.postDataJSON().confirm===true || campaign.approved_at);
+    if(operation==='start')campaign.approved_at=new Date().toISOString();
     campaign.status=operation==='pause'?'paused':operation==='cancel'?'cancelled':'queued';data={success:true,status:campaign.status};
   }else if(path==='/api/ai/preferences')data={success:true,preferences};
   else if(path==='/api/ai/preferences/preference') {
@@ -54,9 +62,25 @@ try {
   assert.equal(campaign.total,720);assert.equal(await start.isDisabled(),true);
   await page.getByLabel(/I approve generation/).check();await start.click();
   await page.getByRole('button',{name:'Pause after current batch'}).click();
-  const resume=page.getByRole('button',{name:'Resume remaining posts'});await resume.waitFor();assert.equal(await resume.isDisabled(),true);
-  await page.getByLabel(/I approve generation/).check();await resume.click();
+  const resume=page.getByRole('button',{name:'Resume remaining posts'});await resume.waitFor();assert.equal(await resume.isDisabled(),false);
+  assert.equal(await page.getByLabel(/I approve generation/).count(),0);await resume.click();
   assert.deepEqual(operations,['start','pause','resume']);
+  await page.goto(origin+'/posts');
+  await page.getByRole('heading',{name:'Product image',exact:true}).waitFor();
+  assert.equal(await page.getByRole('article').count(),5);
+  await page.getByRole('button',{name:'Images',exact:true}).click();assert.equal(await page.getByRole('article').count(),1);
+  await page.getByRole('button',{name:'Carousels',exact:true}).click();
+  await page.getByRole('button',{name:'Open preview',exact:true}).click();
+  await page.getByRole('button',{name:'Next slide',exact:true}).click();
+  await page.getByText('2 / 2',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'Reels & video',exact:true}).click();assert.equal(await page.getByRole('article').count(),1);
+  await page.getByRole('button',{name:'Open preview',exact:true}).click();
+  assert.equal(await page.getByRole('dialog',{name:'Post preview'}).locator('video[controls]').count(),1);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'Text only',exact:true}).click();await page.getByRole('heading',{name:'Short text',exact:true}).waitFor();
+  await page.getByRole('button',{name:'WordPress',exact:true}).click();await page.getByRole('heading',{name:'WordPress article',exact:true}).waitFor();
+  assert.equal(await page.getByRole('article').count(),1);
   await page.goto(origin+'/memory');
   await page.getByRole('button',{name:'Preferences',exact:true}).click();
   await page.getByLabel('Memory text').fill('Avoid exaggerated claims');
@@ -78,6 +102,7 @@ try {
   const navigation=page.getByRole('navigation',{name:'Main navigation'});
   assert.equal(await navigation.getByRole('button',{name:'Posts & calendar',exact:true}).isVisible(),true);
   assert.equal(await navigation.getByRole('button',{name:'Campaigns',exact:true}).isVisible(),true);
+  assert.ok(await navigation.getByRole('button',{name:'Browse all tools'}).evaluate(node=>parseFloat(getComputedStyle(node).marginTop)>=40 && parseFloat(getComputedStyle(node).borderTopWidth)>=2));
   await navigation.getByRole('button',{name:'Browse all tools'}).click();
   await navigation.getByRole('button',{name:'Show everyday tools'}).click();
   await page.getByLabel('Find a tour').fill('memory');
@@ -132,5 +157,5 @@ try {
   assert.equal(await page.getByRole('dialog').count(),0);
   await page.evaluate(()=>localStorage.removeItem('smoke-show-onboarding'));
   assert.deepEqual(errors,[]);
-  console.log('PASS: campaign quote, confirmation, pause/resume; memory edit/delete; visual memory; mobile overflow; simple navigation; guide search; cross-page tours; keyboard focus; interactive memory tour; onboarding completion; no page errors.');
+  console.log('PASS: campaign quote, confirmation, pause/resume; memory edit/delete; visual memory; mobile overflow; simple navigation; guide search; cross-page tours; keyboard focus; interactive memory tour; onboarding completion; format galleries and media previews; no repeat spending prompt; distinct tools menu; no page errors.');
 } finally {await browser.close();}

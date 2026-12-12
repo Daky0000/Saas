@@ -1032,7 +1032,7 @@ function AppSidebar({
           )}
         </section>
         </div>
-        <button type="button" aria-expanded={showAllNavigation} onClick={()=>{const next=!showAllNavigation;setNavSearch('');setAllTools(next);localStorage.setItem(`all-tools:${authUser?.id || 'guest'}`,String(next?'1':'0'));if(!next&&!everydayPages.includes(currentPage))go('dashboard');}} className="os-nav-link mt-3"><Layers size={15} /><span className="flex-1 text-left">{showAllNavigation?'Show everyday tools':'Browse all tools'}</span><ChevronDown size={13} className={allTools?'rotate-180':''} /></button>
+        <button type="button" aria-expanded={showAllNavigation} onClick={()=>{const next=!showAllNavigation;setNavSearch('');setAllTools(next);localStorage.setItem(`all-tools:${authUser?.id || 'guest'}`,String(next?'1':'0'));if(!next&&!everydayPages.includes(currentPage))go('dashboard');}} className="mx-1 mt-14 flex min-h-12 items-center gap-2.5 rounded-xl border-2 border-blue/30 bg-pale px-3 py-3 text-sm font-semibold text-blue shadow-sm transition-colors hover:border-blue hover:bg-blue/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue"><Layers size={16} /><span className="flex-1 text-left">{showAllNavigation?'Show everyday tools':'Browse all tools'}</span><ChevronDown size={13} className={allTools?'rotate-180':''} /></button>
       </nav>
 
       {/* ── Notifications Row ── */}
