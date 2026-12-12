@@ -1,4 +1,4 @@
-import { runGenerationStep } from './generationSteps.ts';
+import { runGenerationStep,GenerationRejectedError } from './generationSteps.ts';
 import { buildCampaignJobs } from './campaignJobs.ts';
 import { campaignSlots, type CampaignSpec } from './campaignPlanning.ts';
 import express from 'express';
@@ -2803,7 +2803,8 @@ export function registerAIChatRoutes({
           await setItem(index, { status: 'writing', progress: `Writing the ${platformName} ${FORMAT_LABEL[item.format].toLowerCase()}` });
           const slides = item.slides || 5;
           const schema = pieceSchema(item.format === 'text' && item.with_image ? 'single_image' : item.format, slides);
-          const raw = existing ? '' : await runGenerationStep(pool as any,{id:`${id}:copy`,userId,maximum:socialCopyCredits(),reason:'chat_post_copy',meta:{post_id:id,action_id:actionId,idempotency_key:`${id}:copy`}},async()=>({cost:socialCopyCredits(),value:await writeOnce([
+          const raw = existing ? '' : await runGenerationStep(pool as any,{id:`${id}:copy`,userId,maximum:socialCopyCredits(),reason:'chat_post_copy',meta:{post_id:id,action_id:actionId,idempotency_key:`${id}:copy`}},async()=>{
+          const value=await writeOnce([
             `Platform: ${platformName}. Format: ${FORMAT_LABEL[item.format]}${item.format === 'carousel' ? ` with exactly ${slides} slides` : ''}.`,
             `Post ${index + 1} of ${briefs.length} in a series.${item.pillar ? ` Content pillar: ${item.pillar}.` : ''}`,
             `Brief: ${item.topic}`,
@@ -2814,7 +2815,10 @@ export function registerAIChatRoutes({
             openings.length ? `Openings already used in this series (never start the same way or with the same words):\n${openings.slice(-12).map((o) => `- ${o}`).join('\n')}` : '',
             `How to write it:\n${writingRules(item.platform, item.format)}`,
             `Respond ONLY with JSON: ${schema}`,
-          ].filter(Boolean).join('\n'))}));
+          ].filter(Boolean).join('\n'));
+          if(!parsePiece(value,item.format,slides).caption)throw new GenerationRejectedError('The model returned an empty post. Retry without charging.');
+          return {cost:socialCopyCredits(),value};
+          });
           let piece: SocialPiece = existing?.generation_state?.piece || parsePiece(raw, item.format, slides);
           if (!piece.caption) throw new Error('The model returned an empty post');
           if (!existing) piece = await polish(piece, `${platformName} ${FORMAT_LABEL[item.format].toLowerCase()}`, schema, item.format, slides);

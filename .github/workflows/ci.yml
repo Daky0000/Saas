@@ -49,3 +49,8 @@ jobs:
         env:
           FFMPEG_FONT: /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
         run: npm test
+      - name: Verify campaign and agent workflows with the application database pool
+        env:
+          DATABASE_URL: postgresql://postgres:test-only@127.0.0.1:5432/contentflow_test
+        run: node --import tsx --test --test-concurrency=1 packages/api/test/agent-team.test.ts packages/api/test/campaign-e2e.test.ts
+

@@ -1,6 +1,8 @@
 import type { Pool } from 'pg';
 import { reserveAICredits, submitAIReservation, settleAIReservation, failAIReservation } from './aiCreditReservations.ts';
 
+export class GenerationRejectedError extends Error {}
+
 /** A provider operation is claimed once. Uncertain delivery requires reconciliation, never an automatic paid replay. */
 export async function runGenerationStep<T>(pool:Pool, input:{id:string;userId:string;maximum:number;reason:string;meta:Record<string,unknown>},
   generate:()=>Promise<{value:T;cost:number}>) :Promise<T> {
@@ -24,9 +26,10 @@ export async function runGenerationStep<T>(pool:Pool, input:{id:string;userId:st
     await settleAIReservation(pool,reservation,result.cost,input.meta);
     return result.value;
   } catch(error) {
-    if(reservation)await failAIReservation(pool,reservation,error,!submitted);
+    const rejected=error instanceof GenerationRejectedError;
+    if(reservation)await failAIReservation(pool,reservation,error,!submitted || rejected);
     // No provider submission: retry is safe after a top-up or a database recovery.
-    if(!submitted)await pool.query("DELETE FROM ai_generation_steps WHERE id=$1 AND status='claiming'",[input.id]);
+    if(!submitted || rejected)await pool.query("DELETE FROM ai_generation_steps WHERE id=$1 AND status='claiming'",[input.id]);
     throw error;
   }
 }
