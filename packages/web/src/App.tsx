@@ -29,6 +29,7 @@ import { onboardingService } from './services/onboardingService';
 import PageTour, { PAGE_GUIDES } from './components/PageTour';
 import GuidedTour, { SYSTEM_TOUR_STEPS, TourStep as GuidedTourStep } from './components/GuidedTour';
 import TourHost from './components/tour/TourHost';
+import { WORKSPACE_TOURS } from './components/tour/workspaceTours';
 import { MARKETING_TOURS } from './components/tour/marketingTours';
 import { startTour } from './components/tour/tourCore';
 import AdvancedTemplateCardModal from './components/TemplateEditorHost';
@@ -40,6 +41,8 @@ import { ToastContext, useToast, useToastState } from './hooks/useToast';
 import { Loading } from './components/ui';
 
 // Pages — lazy-loaded to split the bundle into per-route chunks
+const QuickStart = lazy(() => import('./pages/QuickStart'));
+const APP_TOURS = { ...MARKETING_TOURS, ...WORKSPACE_TOURS };
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Posts = lazy(() => import('./pages/Posts'));
 const Cards = lazy(() => import('./pages/Cards'));
@@ -133,6 +136,7 @@ export type PageType =
   | 'marketing'
   | 'marketing-contacts'
   | 'marketing-email'
+  | 'quick-start'
   | 'campaign-studio'
   | 'marketing-campaigns'
   | 'marketing-surveys'
@@ -193,6 +197,7 @@ const PAGE_PATHS: Record<PageType, string> = {
   marketing: '/marketing',
   'marketing-contacts': '/marketing/contacts',
   'marketing-email': '/marketing/email',
+  'quick-start': '/guide',
   'campaign-studio': '/campaign-studio',
   'marketing-campaigns': '/marketing/campaigns',
   'marketing-surveys': '/marketing/surveys',
@@ -240,6 +245,7 @@ const PAGE_TITLES: Record<PageType, string> = {
   marketing: 'Marketing Overview',
   'marketing-contacts': 'Contacts & Segments',
   'marketing-email': 'Email Campaigns',
+  'quick-start': 'Start here',
   'campaign-studio': 'Campaign Studio',
   'marketing-campaigns': 'Campaigns & Funnels',
   'marketing-surveys': 'Surveys',
@@ -386,6 +392,9 @@ function AppSidebar({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [navSearch, setNavSearch] = useState('');
+  const [allTools,setAllTools]=useState(()=>localStorage.getItem(`all-tools:${authUser?.id || 'guest'}`)==='1');
+  const everydayPages:PageType[]=['quick-start','dashboard','posts','campaign-studio','memory','integrations','analytics'];
+  const showAllNavigation=allTools || Boolean(navSearch.trim()) || !everydayPages.includes(currentPage);
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
   const [addingProject, setAddingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
@@ -515,7 +524,7 @@ function AppSidebar({
       <div className="os-nav-search">
         <input
           aria-label="Find a workspace page"
-          placeholder="Find a page"
+          placeholder="Find any tool"
           value={navSearch}
           onChange={(e) => setNavSearch(e.target.value)}
         />
@@ -523,6 +532,16 @@ function AppSidebar({
 
       {/* ── Navigation ── */}
       <nav className="os-navigation flex flex-col" aria-label="Main navigation">
+        {matches('Start here help guide tutorials') && <button type="button" onClick={()=>go('quick-start')} aria-current={currentPage==='quick-start'?'page':undefined} className={cls(currentPage==='quick-start')}><Compass size={15} /><span className="flex-1 text-left">Start here</span><span className="text-[10px] text-muted">Guide</span></button>}
+        {(!showAllNavigation || Boolean(q)) && <section className="os-nav-section" aria-label="Everyday tools"><h2>Everyday tools</h2>{[
+          {id:'dashboard',label:'Home',icon:BarChart4,key:'dashboard'},
+          {id:'posts',label:'Posts & calendar',icon:Layers,key:'content-posts'},
+          {id:'campaign-studio',label:'Campaigns',icon:Megaphone,key:'marketing-campaigns'},
+          {id:'memory',label:'Brand & memory',icon:Sparkles,key:'memory'},
+          {id:'integrations',label:'Channels',icon:Waypoints,key:'integrations'},
+          {id:'analytics',label:'Results',icon:BarChart4,key:'analytics'},
+        ].filter(item=>navOn(item.key) && matches(`${item.label} ${item.id}`) && (item.id!=='posts' || navOn('content')) && (!['posts','campaign-studio','analytics'].includes(item.id) || navOn('marketing'))).map(item=><button key={item.id} type="button" aria-current={currentPage===item.id?'page':undefined} data-tour-id={item.id==='dashboard'?'nav-dashboard':undefined} onClick={()=>go(item.id as PageType)} className={cls(currentPage===item.id)}><item.icon size={15} className="shrink-0 opacity-75" /><span className="flex-1 text-left">{item.label}</span></button>)}</section>}
+        <div hidden={!showAllNavigation}>
         {/* Workspace Section */}
         <section className="os-nav-section">
           <h2>Workspace</h2>
@@ -1012,6 +1031,8 @@ function AppSidebar({
             </button>
           )}
         </section>
+        </div>
+        <button type="button" aria-expanded={showAllNavigation} onClick={()=>{const next=!showAllNavigation;setNavSearch('');setAllTools(next);localStorage.setItem(`all-tools:${authUser?.id || 'guest'}`,String(next?'1':'0'));if(!next&&!everydayPages.includes(currentPage))go('dashboard');}} className="os-nav-link mt-3"><Layers size={15} /><span className="flex-1 text-left">{showAllNavigation?'Show everyday tools':'Browse all tools'}</span><ChevronDown size={13} className={allTools?'rotate-180':''} /></button>
       </nav>
 
       {/* ── Notifications Row ── */}
@@ -1250,6 +1271,12 @@ function App() {
     clearStoredUser();
     localStorage.setItem(resetFlag, '1');
   }, []);
+
+  useEffect(()=>{
+    if(!isAuthenticated)return;
+    document.title=`${PAGE_TITLES[currentPage] || 'Workspace'} · DakyXTech`;
+    document.querySelector('.os-page')?.scrollTo({top:0,left:0,behavior:'auto'});
+  },[currentPage,isAuthenticated]);
 
   const getPageFromPath = useCallback((pathname: string): PageType | null => {
     if (PATH_TO_PAGE.has(pathname)) return PATH_TO_PAGE.get(pathname)!;
@@ -1594,6 +1621,7 @@ function App() {
       case 'marketing': return <MarketingOverview navigateToPage={navigateToPage} />;
       case 'marketing-contacts': return <MarketingContacts />;
       case 'marketing-email': return <MarketingEmail />;
+      case 'quick-start': return <QuickStart />;
       case 'campaign-studio': return <CampaignStudio />;
       case 'marketing-campaigns': return <MarketingCampaigns />;
       case 'marketing-surveys': return <MarketingSurveys />;
@@ -1761,7 +1789,7 @@ function App() {
             onForceStartConsumed={() => setPendingTour(false)}
             onStartInteractiveTour={() => {
               // Marketing pages have real guided tours; other pages keep their walkthrough.
-              const marketingTour = Object.values(MARKETING_TOURS).find((t) => t.page === currentPage);
+              const marketingTour = Object.values(APP_TOURS).find((t) => t.page === currentPage);
               if (marketingTour) startTour(marketingTour.id);
               else startPageTour(guide.steps as any, guide.title);
             }}
@@ -1774,12 +1802,12 @@ function App() {
           <OnboardingWizard
             user={authUser}
             onNavigate={(page) => navigateToPage(page as any)}
-            onComplete={() => { setShowOnboarding(false); startSystemTour(); }}
+            onComplete={() => { setShowOnboarding(false); navigateToPage('quick-start'); }}
             onDismiss={() => setShowOnboarding(false)}
           />
         )}
         {/* Guided tours of the marketing tools (DakyX-style: one short tour per tool) */}
-        <TourHost tours={MARKETING_TOURS} page={currentPage} userId={authUser?.id ? String(authUser.id) : null} paused={showOnboarding || systemTourOpen} onNavigate={(p) => navigateToPage(p as PageType)} />
+        <TourHost tours={APP_TOURS} page={currentPage} userId={authUser?.id ? String(authUser.id) : null} paused={showOnboarding || systemTourOpen} onNavigate={(p) => navigateToPage(p as PageType)} />
         {/* System & Interactive Guided Tour */}
         <GuidedTour
           isOpen={systemTourOpen}

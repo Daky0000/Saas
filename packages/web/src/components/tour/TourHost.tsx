@@ -32,12 +32,13 @@ function findTarget(selector: string): HTMLElement | null {
 
 const sameRect = (a: Rect | null, b: Rect | null) => !!a && !!b && Math.abs(a.top - b.top) < 1 && Math.abs(a.left - b.left) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 
-export default function TourHost({ tours, page, userId, paused = false, onNavigate }: {
+export default function TourHost({ tours, page, userId, paused = false, autoOffer = false, onNavigate }: {
   tours: Record<string, Tour>;
   page: string;
   userId: string | null;
   /** Something else has the screen (onboarding, the system tour): no welcome card. */
   paused?: boolean;
+  autoOffer?: boolean;
   onNavigate: (page: string) => void;
 }) {
   const progress = useTourState(userId);
@@ -258,7 +259,7 @@ export default function TourHost({ tours, page, userId, paused = false, onNaviga
 
   // Not running: offer the page's tour the first time it opens.
   if (!tour || !current) {
-    const offer = pageTour && welcomeReady && !paused && !pendingStart && userId && !progress.tours[pageTour.id] && !tourSettled(progress, pageTour.id) && !welcomeHidden.has(pageTour.page);
+    const offer = autoOffer && pageTour && welcomeReady && !paused && !pendingStart && userId && !progress.tours[pageTour.id] && !tourSettled(progress, pageTour.id) && !welcomeHidden.has(pageTour.page);
     if (!offer || !pageTour) return null;
     const notNow = () => { setWelcomeHidden((s) => new Set(s).add(pageTour.page)); recordTour(pageTour.id, { status: 'dismissed', step: 0 }); };
     const w = pageTour.welcome ?? { title: `New here? Take the ${pageTour.minutes}-minute tour.`, body: pageTour.summary };

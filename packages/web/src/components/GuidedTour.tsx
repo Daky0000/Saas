@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -31,113 +31,12 @@ export type GuidedTourProps = {
 };
 
 export const SYSTEM_TOUR_STEPS: TourStep[] = [
-  {
-    id: 'intro',
-    title: 'Welcome to DakyXTech Marketing OS',
-    description:
-      'Your complete autonomous AI marketing operating system. In 60 seconds, explore how your AI agent team, multi-platform studio, brand memory, and social integrations work together.',
-    emoji: '🚀',
-    placement: 'center',
-    badge: 'System Tour',
-    actionLabel: 'Start Tour',
-  },
-  {
-    id: 'nav',
-    title: 'Unified Workspace Navigation',
-    description:
-      'Easily navigate between your Dashboard, Content Studio, Social Integrations, CRM Pipelines, Automations, and System Settings.',
-    target: '[data-tour-id="nav-dashboard"]',
-    placement: 'right',
-    emoji: '🧭',
-    badge: 'Navigation',
-  },
-  {
-    id: 'dashboard-stats',
-    title: 'Executive Performance Metrics',
-    description:
-      'Track your total posts, scheduled queue, active campaigns, and connected social reach in one unified real-time overview.',
-    target: '[data-tour-id="dashboard-stats"]',
-    placement: 'bottom',
-    page: 'dashboard',
-    emoji: '📊',
-    badge: 'Metrics',
-  },
-  {
-    id: 'agent-activity',
-    title: 'Autonomous AI Agent Workforce',
-    description:
-      'Meet Nova, Sage, Aria, and Flux. Your AI agents work 24/7 in the background — monitoring competitor niches, generating campaign angles, and optimizing your copy.',
-    target: '[data-tour-id="dashboard-agent-activity"]',
-    placement: 'left',
-    page: 'dashboard',
-    emoji: '🤖',
-    badge: 'AI Agents',
-  },
-  {
-    id: 'quick-actions',
-    title: 'Quick Action Shortcuts',
-    description:
-      'One-click shortcuts to compose a new post, launch the visual card builder, brainstorm fresh angles, or import new leads.',
-    target: '[data-tour-id="dashboard-quick-actions"]',
-    placement: 'top',
-    page: 'dashboard',
-    emoji: '⚡',
-    badge: 'Quick Launch',
-  },
-  {
-    id: 'posts',
-    title: 'Omnichannel Post Publishing',
-    description:
-      'Compose once and schedule everywhere. Live previews show how your post will render on Instagram, LinkedIn, X, Facebook, and TikTok with platform constraints enforced.',
-    target: '[data-tour-id="btn-new-post"]',
-    placement: 'bottom',
-    page: 'posts',
-    emoji: '✍️',
-    badge: 'Publishing',
-  },
-  {
-    id: 'memory',
-    title: 'Brand Knowledge Base & Memory',
-    description:
-      'Teach your AI once about your brand values, target audience, and offerings. All agents read your brand memory so all generated copy sounds 100% authentically yours.',
-    target: '[data-tour-id="btn-generate-memory"]',
-    placement: 'bottom',
-    page: 'memory',
-    emoji: '🧠',
-    badge: 'Personalization',
-  },
-  {
-    id: 'integrations',
-    title: 'OAuth Social Connections',
-    description:
-      'Securely connect your real-world social platforms with one-click OAuth to enable automatic scheduling, audience syncing, and AI analytics.',
-    target: '[data-tour-id="integrations-cards"]',
-    placement: 'top',
-    page: 'integrations',
-    emoji: '🔌',
-    badge: 'Integrations',
-  },
-  {
-    id: 'chat-widget',
-    title: 'Daky — Your 24/7 AI Marketing Butler',
-    description:
-      'Click this bubble anytime in the bottom right to brainstorm viral hooks, write long-form copy, review strategy, or ask marketing questions.',
-    target: '[data-tour-id="chat-widget-button"]',
-    placement: 'left',
-    emoji: '💬',
-    badge: 'AI Butler',
-  },
-  {
-    id: 'complete',
-    title: "You're All Set to Launch! 🎉",
-    description:
-      'You now know your way around Marketing OS. Ready to create your first post, brief your agents, or connect your social accounts?',
-    placement: 'center',
-    page: 'dashboard',
-    emoji: '🏆',
-    badge: 'Ready to Roll',
-    actionLabel: 'Go to Dashboard',
-  },
+  {id:'intro',title:'Your first post, one step at a time',description:'Add your business details, connect a channel, plan your content, then review your drafts. You can leave this tour at any time.',placement:'center',page:'quick-start',badge:'Quick start',actionLabel:'Show me'},
+  {id:'memory',title:'1. Teach your AI',description:'Save your business facts, audience, and voice. Preferences can be edited or deleted. Keep image references and characters under Images.',target:'[data-tour="memory-tabs"]',page:'memory',placement:'bottom',badge:'Brand & memory'},
+  {id:'channels',title:'2. Connect a channel',description:'Connect the accounts you want to publish to. If an account needs attention, reconnect it before scheduling content.',target:'[data-tour-id="integrations-cards"]',page:'integrations',placement:'top',badge:'Channels'},
+  {id:'campaign',title:'3. Plan your content',description:'Complete the brief, choose your posting plan, and request an estimate. Approve the cost only when you are ready to create drafts.',target:'[data-tour="campaign-steps"]',page:'campaign-studio',placement:'bottom',badge:'Campaigns'},
+  {id:'posts',title:'4. Review before publishing',description:'Check the copy, images, and videos in Posts. Choose the channel and date when each post is ready. You can also write an individual post here.',target:'[data-tour-id="btn-new-post"]',page:'posts',placement:'bottom',badge:'Posts & calendar'},
+  {id:'help',title:'Come back whenever you need help',description:'Start here stays in your menu. Find a one-minute tour for each tool, or use Show me how inside Campaigns.',placement:'center',page:'quick-start',badge:'Ready when you are',actionLabel:'Explore my workspace'},
 ];
 
 export default function GuidedTour({
@@ -154,9 +53,16 @@ export default function GuidedTour({
   const [targetRect, setTargetRect] = useState<DOMRect | null>(null);
   const [cardPlacement, setCardPlacement] = useState<'top' | 'bottom' | 'left' | 'right' | 'center'>('center');
   const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
-  const [isNavigatingPage, setIsNavigatingPage] = useState(false);
 
   const cardRef = useRef<HTMLDivElement>(null);
+  const titleId=useId(),descriptionId=useId();
+  const [viewWidth,setViewWidth]=useState(window.innerWidth);
+  useEffect(()=>{
+    if(!isOpen)return;
+    const previous=document.activeElement as HTMLElement|null;
+    const timer=window.setTimeout(()=>cardRef.current?.querySelector<HTMLButtonElement>('[data-tour-primary]')?.focus(),80);
+    return ()=>{window.clearTimeout(timer);if(previous?.isConnected)previous.focus();else document.getElementById('workspace')?.focus();};
+  },[isOpen]);
 
   // Sync stepIndex when initialStepIndex changes
   useEffect(() => {
@@ -169,80 +75,35 @@ export default function GuidedTour({
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === steps.length - 1;
 
-  // Handle cross-page navigation
-  useEffect(() => {
-    if (!isOpen || !currentStep?.page || !onNavigate) return;
-    if (currentPage && currentPage !== currentStep.page) {
-      setIsNavigatingPage(true);
-      onNavigate(currentStep.page);
-      const timer = setTimeout(() => {
-        setIsNavigatingPage(false);
-      }, 350);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen, currentStep?.page, currentPage, onNavigate]);
-
-  // Find target element with retries and compute bounding box
-  const updateTargetRect = useCallback(() => {
-    if (!isOpen || !currentStep) return;
-
-    if (!currentStep.target) {
-      setTargetRect(null);
-      setCardPlacement(currentStep.placement ?? 'center');
-      return;
-    }
-
-    let attempts = 0;
-    const maxAttempts = 12;
-
-    const locate = () => {
-      const el = document.querySelector(currentStep.target!) as HTMLElement | null;
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        // If element is visible
-        if (rect.width > 0 && rect.height > 0) {
-          // Scroll element into view if partly off-screen
-          const inViewport =
-            rect.top >= 0 &&
-            rect.left >= 0 &&
-            rect.bottom <= window.innerHeight &&
-            rect.right <= window.innerWidth;
-
-          if (!inViewport) {
-            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-            // re-read after brief scroll
-            setTimeout(() => {
-              const freshRect = el.getBoundingClientRect();
-              setTargetRect(freshRect);
-            }, 180);
-          } else {
-            setTargetRect(rect);
-          }
-          return;
-        }
+  // Navigate first, then locate the visible control on the destination page.
+  useEffect(()=>{
+    if(isOpen && currentStep?.page && currentPage!==currentStep.page)onNavigate?.(currentStep.page);
+  },[isOpen,currentStep?.page,currentPage,onNavigate]);
+  useEffect(()=>{
+    if(!isOpen || !currentStep)return;
+    setTargetRect(null);
+    if(!currentStep.target || (currentStep.page && currentPage!==currentStep.page))return;
+    let cancelled=false,timer=0,attempts=0;
+    const locate=()=>{
+      if(cancelled)return;
+      const element=Array.from(document.querySelectorAll<HTMLElement>(currentStep.target!)).find(el=>el.getBoundingClientRect().width>0 && el.getBoundingClientRect().height>0);
+      if(element){
+        const rect=element.getBoundingClientRect();
+        if(rect.top<60 || rect.bottom>window.innerHeight-40)element.scrollIntoView({behavior:'auto',block:'center'});
+        setTargetRect(element.getBoundingClientRect());
+        return;
       }
-
-      attempts++;
-      if (attempts < maxAttempts) {
-        setTimeout(locate, 70);
-      } else {
-        // Fallback to center if element cannot be found or is hidden
-        setTargetRect(null);
-        setCardPlacement('center');
-      }
+      if(++attempts<25)timer=window.setTimeout(locate,100);
     };
-
     locate();
-  }, [isOpen, currentStep]);
-
-  useEffect(() => {
-    updateTargetRect();
-  }, [updateTargetRect, isNavigatingPage]);
+    return ()=>{cancelled=true;window.clearTimeout(timer);};
+  },[isOpen,currentStep,currentPage]);
 
   // Listen to window resize and scroll
   useEffect(() => {
     if (!isOpen) return;
     const handleReposition = () => {
+      setViewWidth(window.innerWidth);
       if (currentStep?.target) {
         const el = document.querySelector(currentStep.target) as HTMLElement | null;
         if (el) {
@@ -328,15 +189,23 @@ export default function GuidedTour({
       left,
       width: CARD_WIDTH,
     });
-  }, [isOpen, targetRect, currentStep, stepIndex]);
+  }, [isOpen, targetRect, currentStep, stepIndex,viewWidth]);
 
   // Keyboard navigation: Enter/Right = Next, Left = Prev, Esc = Exit
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if(e.key==='Tab') {
+        const controls=Array.from(cardRef.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') || []);
+        const first=controls[0],last=controls[controls.length-1];
+        if(e.shiftKey && (document.activeElement===first || !cardRef.current?.contains(document.activeElement))){e.preventDefault();last?.focus();}
+        else if(!e.shiftKey && (document.activeElement===last || !cardRef.current?.contains(document.activeElement))){e.preventDefault();first?.focus();}
+        return;
+      }
+      if((e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable="true"]') && e.key!=='Escape')return;
       if (e.key === 'Escape') {
         onClose();
-      } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+      } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (isLast) {
           handleFinish();
@@ -441,13 +310,17 @@ export default function GuidedTour({
       {/* ── Floating Popover Card ── */}
       <div
         ref={cardRef}
-        style={popoverStyle}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        style={{...popoverStyle,maxHeight:'calc(100dvh - 32px)',overflowY:'auto'}}
         className="fixed z-[9995] rounded-2xl border border-slate-200/80 bg-white shadow-2xl shadow-slate-900/30 overflow-hidden transition-all duration-200 ease-out animate-in fade-in zoom-in-95"
       >
         {/* Top Progress Bar */}
         <div className="h-1.5 w-full bg-slate-100">
           <div
-            className="h-full bg-gradient-to-r from-blue-500 via-indigo-600 to-violet-600 transition-all duration-300 ease-out"
+            className="h-full bg-blue transition-all duration-300 ease-out"
             style={{ width: `${progressPercent}%` }}
           />
         </div>
@@ -467,8 +340,9 @@ export default function GuidedTour({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
             title="Exit tour (Esc)"
+            aria-label="Close tour"
           >
             <X size={15} />
           </button>
@@ -478,16 +352,16 @@ export default function GuidedTour({
         <div className="px-5 py-3">
           <div className="flex items-start gap-3.5 mb-2.5">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-50 to-indigo-100 text-2xl shadow-inner border border-blue-100/60">
-              {currentStep.emoji || '✨'}
+              {currentStep.emoji || <Compass size={20} />}
             </div>
             <div className="flex-1 min-w-0 pt-0.5">
-              <h3 className="text-[15px] font-bold text-slate-900 leading-snug tracking-tight">
+              <h3 id={titleId} className="text-[15px] font-bold text-slate-900 leading-snug tracking-tight">
                 {currentStep.title}
               </h3>
             </div>
           </div>
 
-          <p className="text-[13px] text-slate-600 leading-relaxed font-normal">
+          <p id={descriptionId} className="text-[13px] text-slate-600 leading-relaxed font-normal">
             {currentStep.description}
           </p>
         </div>
@@ -497,7 +371,7 @@ export default function GuidedTour({
           <button
             type="button"
             onClick={onClose}
-            className="text-xs font-medium text-slate-400 hover:text-slate-600 transition-colors"
+            className="min-h-10 text-xs font-medium text-slate-400 hover:text-slate-600 transition-colors"
           >
             Skip tour
           </button>
@@ -507,7 +381,7 @@ export default function GuidedTour({
               <button
                 type="button"
                 onClick={handlePrev}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors shadow-sm"
+                className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors shadow-sm"
               >
                 <ArrowLeft size={13} />
                 Back
@@ -516,18 +390,19 @@ export default function GuidedTour({
 
             <button
               type="button"
+              data-tour-primary
               onClick={handleNext}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20"
             >
-              <span>{currentStep.actionLabel || (isLast ? 'Complete' : 'Next')}</span>
+              <span>{currentStep.actionLabel || (isLast ? 'Finish' : 'Next')}</span>
               {isLast ? <Check size={13} /> : <ArrowRight size={13} />}
             </button>
           </div>
         </div>
 
         {/* Keyboard Hint */}
-        <div className="px-5 py-1.5 bg-slate-100/60 border-t border-slate-200/50 flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
-          <span>Navigate: ↵ or →</span>
+        <div className="px-5 py-1.5 bg-slate-100/60 border-t border-slate-200/50 hidden sm:flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
+          <span>Navigate: ← → · Tab</span>
           <span>Close: Esc</span>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { startTour, tourAction } from '../components/tour/tourCore';
 import VisualMemoryPanel from '../components/VisualMemoryPanel';
 import PreferenceMemoryPanel from '../components/PreferenceMemoryPanel';
 import { useEffect, useRef, useState } from 'react';
@@ -674,17 +675,20 @@ export default function Memory() {
         )}
       </div>
 
+      <button type="button" onClick={()=>startTour('brand-memory')} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-line bg-white px-4 text-sm font-medium text-blue">Show me how memory works</button>
       {/* Tabs */}
-      <div className="flex gap-1 rounded-xl border border-gray-200 bg-gray-50 p-1 w-fit">
+      <div data-tour="memory-tabs" className="flex max-w-full flex-wrap gap-1 rounded-xl border border-gray-200 bg-gray-50 p-1 w-fit">
         {([
-          { id: 'about' as const, label: 'About you', icon: <Brain size={13} /> },
+          { id: 'about' as const, label: 'Company & brand', icon: <Brain size={13} /> },
           { id: 'preferences' as const, label: 'Preferences', icon: <Brain size={13} /> },
           { id: 'images' as const, label: 'Images', icon: <Heart size={13} /> },
         ]).map((t) => (
           <button
             key={t.id}
             type="button"
-            onClick={() => setActiveTab(t.id)}
+            data-tour={`memory-tab-${t.id}`}
+            aria-pressed={activeTab===t.id}
+            onClick={() => {setActiveTab(t.id);tourAction(`memory-tab:${t.id}`);}}
             className={`flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
               activeTab === t.id ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
             }`}

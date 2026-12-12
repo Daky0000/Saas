@@ -29,16 +29,18 @@ function writeLocal(): void {
 }
 
 async function pushServer(patch: TourState): Promise<void> {
+  const savingUser=userKey;
   try {
     const r = await fetch(`${getApiBaseUrl()}/api/me/ui-state`, { method: 'PUT', headers: headers(), body: JSON.stringify(patch) });
     const d = await r.json().catch(() => null);
-    if (r.ok && d?.state) { state = mergeTourState(state, d.state); writeLocal(); emit(); }
+    if (r.ok && d?.state && savingUser===userKey) { state = mergeTourState(state, d.state); writeLocal(); emit(); }
   } catch { /* offline: kept locally, sent with the next change */ }
 }
 
 /** Loads this user's progress (local first, then the server's). */
 export function loadTourState(userId: string | null | undefined): void {
-  if (!userId || userKey === userId) return;
+  if(!userId){if(userKey){userKey=null;state={tours:{}};emit();}return;}
+  if(userKey===userId)return;
   userKey = userId;
   state = readLocal(userId);
   emit();

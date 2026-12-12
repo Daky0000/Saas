@@ -672,6 +672,9 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
                 <button
                   key={i}
                   type="button"
+                  aria-label={`Go to step ${i+1}: ${STEP_META[i].title}`}
+                  aria-current={i===step?'step':undefined}
+                  disabled={i>=step}
                   onClick={() => i < step && setStep(i)}
                   className="h-1.5 rounded-full transition-all duration-300"
                   style={{
@@ -749,7 +752,7 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
                   disabled={!canContinue}
                   className="ml-auto flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-[14px] font-bold text-white hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-200 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  {phase === 'error' ? 'Try again' : isLast ? 'Finish setup' : 'Continue'}
+                  {phase === 'error' ? 'Try again' : isLast ? 'Save my brand' : 'Continue'}
                   {!isLast && phase !== 'error' && <ArrowRight size={15} />}
                 </button>
               </div>
