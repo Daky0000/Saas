@@ -1,3 +1,5 @@
+import PostGallery from '../components/PostGallery';
+import type { ContentFilter } from '../utils/postPresentation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { API_BASE_URL } from '../utils/apiBase';
 import { PlatformLogo } from '../components/PlatformLogo';
@@ -8,6 +10,9 @@ import {
   Trash2,
   Copy,
   FileText,
+  Image as ImageIcon,
+  Layers,
+  Play,
   Tag,
   FolderOpen,
   Loader2,
@@ -38,7 +43,7 @@ import DeleteConfirmModal from '../components/posts/batch/DeleteConfirmModal';
 import PlatformsModal from '../components/posts/batch/PlatformsModal';
 import { useBatchActions } from '../hooks/useBatchActions';
 
-type PostsView = 'posts' | 'editor' | 'categories' | 'tags' | 'calendar';
+type PostsView = 'library'|'images'|'carousels'|'videos'|'text'|'wordpress'|'posts' | 'editor' | 'categories' | 'tags' | 'calendar';
 
 const STATUS_BADGE: Record<string, string> = {
   draft: 'bg-slate-100 text-slate-600',
@@ -2144,7 +2149,7 @@ function PostCalendar({ onEdit }: { onEdit: (id: string) => void }) {
 }
 
 export default function Posts({ currentUser }: { currentUser: AppUser | null }) {
-  const [view, setView] = useState<PostsView>(() => localStorage.getItem('contentflow_prefill_post') ? 'editor' : 'posts');
+  const [view, setView] = useState<PostsView>(() => {if(localStorage.getItem('contentflow_prefill_post'))return 'editor';const format=new URLSearchParams(location.search).get('format');return ['images','carousels','videos','text','wordpress'].includes(format || '')?format as PostsView:'library';});
   const [editPostId, setEditPostId] = useState<string | null>(null);
   const [categories, setCategories] = useState<BlogCategory[]>([]);
   const [tags, setTags] = useState<BlogTag[]>([]);
@@ -2166,7 +2171,13 @@ export default function Posts({ currentUser }: { currentUser: AppUser | null }) 
 
   const NAV_TABS: { id: PostsView; label: string; icon: React.ElementType }[] = useMemo(
     () => [
-      { id: 'posts', label: 'All Posts', icon: FileText },
+      { id: 'library', label: 'All content', icon: FileText },
+      { id: 'images', label: 'Images', icon: ImageIcon },
+      { id: 'carousels', label: 'Carousels', icon: Layers },
+      { id: 'videos', label: 'Reels & video', icon: Play },
+      { id: 'text', label: 'Text only', icon: FileText },
+      { id: 'wordpress', label: 'WordPress', icon: FileText },
+      { id: 'posts', label: 'List', icon: FileText },
       { id: 'calendar', label: 'Calendar', icon: Calendar },
       { id: 'categories', label: 'Categories', icon: FolderOpen },
       { id: 'tags', label: 'Tags', icon: Tag },
@@ -2181,20 +2192,21 @@ export default function Posts({ currentUser }: { currentUser: AppUser | null }) 
           <div className="flex items-start justify-between mb-1">
             <div>
               <h1 className="text-4xl font-black tracking-[-0.04em] text-slate-950">Posts</h1>
-              <p className="mt-2 text-base text-slate-500">Create, manage, and publish your blog content.</p>
+              <p className="mt-2 text-base text-slate-500">Review image posts, carousels, reels, and text in their own views. WordPress articles stay separate.</p>
             </div>
-            {(view === 'posts' || view === 'calendar') && (
-              <button type="button" onClick={() => openEditor(null)} className="flex items-center gap-2 rounded-xl bg-slate-950 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 shrink-0">
+            {(!['categories','tags','editor'].includes(view)) && (
+              <button type="button" data-tour-id="btn-new-post" onClick={() => openEditor(null)} className="flex items-center gap-2 rounded-xl bg-slate-950 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 shrink-0">
                 <Plus size={16} /> Add Post
               </button>
             )}
           </div>
-          <div className="flex items-center gap-1 border-b border-slate-200 mt-6">
+          <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 mt-6">
             {NAV_TABS.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
-                onClick={() => setView(id)}
+                aria-pressed={view===id}
+                onClick={() => {setView(id);const url=new URL(location.href);if(['images','carousels','videos','text','wordpress'].includes(id))url.searchParams.set('format',id);else url.searchParams.delete('format');window.history.replaceState({},'',url);}}
                 className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition-colors -mb-px ${
                   view === id ? 'border-slate-950 text-slate-950' : 'border-transparent text-slate-500 hover:text-slate-800'
                 }`}
@@ -2207,6 +2219,7 @@ export default function Posts({ currentUser }: { currentUser: AppUser | null }) 
         </div>
       )}
 
+      {['library','images','carousels','videos','text','wordpress'].includes(view) && <PostGallery filter={view==='library'?'all':view as ContentFilter} onEdit={id=>openEditor(id)} />}
       {view === 'posts' && (
         <PostsList
           onEdit={(id) => openEditor(id)}
@@ -2225,7 +2238,7 @@ export default function Posts({ currentUser }: { currentUser: AppUser | null }) 
           categories={categories}
           tags={tags}
           onSaved={() => {
-            setView('posts');
+            setView('library');
             setEditPostId(null);
           }}
           onBack={() => {

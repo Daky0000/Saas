@@ -46,6 +46,14 @@ export interface BlogTag {
 }
 
 export interface BlogPost {
+  post_format?:string|null;
+  social_platform?:string|null;
+  media_assets?:Array<{url:string;type:string;caption?:string}>|string|null;
+  video_url?:string|null;
+  wordpress_post_id?:string|number|null;
+  wordpress_url?:string|null;
+  source?:string|null;
+  generation_state?:{piece?:{slides?:Array<{headline?:string;body?:string}>}}|null;
   id: string;
   user_id: string;
   title: string;

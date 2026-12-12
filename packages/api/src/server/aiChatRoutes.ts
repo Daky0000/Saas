@@ -1,3 +1,4 @@
+import { generationFailure,ProviderGenerationError } from './providerGenerationError.ts';
 import { runGenerationStep,GenerationRejectedError } from './generationSteps.ts';
 import { buildCampaignJobs } from './campaignJobs.ts';
 import { campaignSlots, type CampaignSpec } from './campaignPlanning.ts';
@@ -2661,7 +2662,7 @@ export function registerAIChatRoutes({
     // The setting at the time the estimate was shown (falls back to the saved one).
     const mediaMode: MediaMode = args?.media_mode ? normalizeMediaMode(args.media_mode) : savedMode;
     // Best quality always goes through Magnific with the Brand Kit; Lowest cost when the user has taught a style.
-    const hasTasteToUse = Boolean(magnificKey) && (mediaMode === 'quality' || taste.examples.length > 0 || taste.rules.length > 0 || taste.assets.length > 0);
+
     const tone = String(args?.tone || '').slice(0, 200);
     const system = [
       'You are Daky, a senior social media copywriter who writes for ONE business — the one described below. You write ONE post natively for ONE platform, the way the best creators on that platform write, in this brand\'s own voice, ready to publish. Never a blog article, never a generic post.',
@@ -2747,19 +2748,15 @@ export function registerAIChatRoutes({
       }
       logger.warn({ err: r?.error, model }, 'chat_batch_image_failed');
       if (r?.error) mediaErrors.set(postIndex, `${model}: ${String(r.error).replace(/\s+/g, ' ').slice(0, 160)}`);
+      const failure=generationFailure(r);
+      // Switch models only after an explicit model/parameter rejection. Never replay uncertain delivery.
+      if(!failure.definitive || ![400,404,422].includes(failure.status || 0))throw failure;
       return null;
     };
     const drawImage = async (rawPrompt: string, aspect: string, refs: string[], channel?: string, assetNames: string[] = [], postIndex = -1): Promise<{ url: string; charged: number } | null> => {
       const visualPreferences=preferencesBlock(await listPreferences(q,userId,100,'image'));
       rawPrompt=[rawPrompt,visualPreferences].filter(Boolean).join('\n');
       // What the user taught: example designs (style references), rules (Brand Kit bans), saved products/people/places.
-      if (hasTasteToUse) {
-        const taught = await generateTastefulImage({ query: q, userId, mcp: magnificMcp, prompt: rawPrompt, aspectRatio: aspect, mode: mediaMode, channel, assetNames, taste }).catch(() => null);
-        if (taught) {
-          const cost = creditsForMagnific(taught.magnificCredits);
-          return { url: await durableMediaUrl(taught.url, userId), charged: mediaMode === 'quality' ? socialImageCredits('quality') : economyImageCharge(cost) };
-        }
-      }
       // Example images help Magnific's direct call too (first slide first, for carousel consistency).
       const exampleRefs = taste.examples.slice(0, 3).map((e) => e.url);
       const assetRefs=assetsIn(rawPrompt,taste.assets,assetNames).flatMap(asset=>asset.images);
@@ -2768,8 +2765,7 @@ export function registerAIChatRoutes({
       const prompt = [rawPrompt, designPromptHint(design), tastePromptHint(taste, assetsIn(rawPrompt, taste.assets, assetNames))].filter(Boolean).join(' ');
       if (mediaMode === 'quality') {
         // Magnific One through the user's Brand Kit: the design system is sent once and reused.
-        const branded = await generateWithBrandKit({ query: q, userId, mcp: magnificMcp, prompt: rawPrompt, aspectRatio: aspect, channel }).catch(() => null);
-        if (branded) return { url: await durableMediaUrl(branded.url, userId), charged: socialImageCredits('quality') };
+
         return (await tryMagnific(SOCIAL_IMAGE_MODEL, { ...SOCIAL_IMAGE_OPTS, ...withRefs }, prompt, aspect, postIndex))
           ?? (await tryMagnific(ECONOMY_IMAGE_MODEL, { ...ECONOMY_IMAGE_OPTS, ...withRefs }, prompt, aspect, postIndex));
       }
@@ -2866,7 +2862,7 @@ export function registerAIChatRoutes({
             if (magnificKey && await balance() < socialImageCredits(mediaMode)) { creditsShort = true; return; }
             const img = await runGenerationStep(pool as any,{id:`${id}:image:${k}`,userId,maximum:socialImageCredits(mediaMode),reason:'chat_post_image',meta:{post_id:id,action_id:actionId,idempotency_key:`${id}:image:${k}`}},async()=>{
               const image=await drawImage(prompts[k], aspect, refs, channel, item.assets, index);
-              if(!image)throw new Error('Image provider did not return a confirmed result. Review reservation before retry.');
+              if(!image)throw generationFailure({error:mediaErrors.get(index) || 'Image provider returned no confirmed result'});
               return {value:image,cost:image.charged};
             });
             if (!img) { failedImages.push(k + 1); return; }
@@ -2915,7 +2911,7 @@ export function registerAIChatRoutes({
                 model: socialVideoModel(mediaMode), prompt: piece.video_prompt || piece.image_prompt || item.topic,
                 image_url: post.featured_image, reference_images:assetsIn(item.topic+' '+(piece.video_prompt || ''),taste.assets,item.assets).filter(a=>a.type==='character'||a.type==='product').flatMap(a=>a.images).slice(0,6), aspect_ratio: '9:16', duration: 5,
               }, magnificKey);
-              if(!video?.url)throw new Error(video?.error || 'Video delivery is unconfirmed. Review reservation before retry.');
+              if(!video?.url)throw generationFailure(video);
               return {value:{...video,url:await durableMediaUrl(video.url,userId)},cost:socialVideoCredits(mediaMode)};
               });
               if (v?.url) {
@@ -2947,7 +2943,8 @@ export function registerAIChatRoutes({
         } catch (err) {
           snap.failed++;
           logger.warn({ err: aiErrorDetail(err), userId, index }, 'chat_batch_post_failed');
-          await setItem(index, { status: 'failed', progress: undefined, error: err instanceof Error && /uncertain|reservation|already claimed|unconfirmed/i.test(err.message) ? err.message : err instanceof AIUnavailableError ? 'AI unavailable. Saved work is preserved; completed steps may have been charged. Retry remaining steps.' : 'Generation interrupted. Saved work is preserved; completed steps may have been charged. Retry remaining steps.' });
+          if(err instanceof ProviderGenerationError && [401,402,403].includes(err.status || 0))snap.stopped=err.message;
+          await setItem(index, { status: 'failed', progress: undefined, error: err instanceof Error && /uncertain|reservation|already claimed|unconfirmed|provider rejected/i.test(err.message) ? err.message : err instanceof AIUnavailableError ? 'AI unavailable. Saved work is preserved; completed steps may have been charged. Retry remaining steps.' : 'Generation interrupted. Saved work is preserved; completed steps may have been charged. Retry remaining steps.' });
         }
       }
     };
