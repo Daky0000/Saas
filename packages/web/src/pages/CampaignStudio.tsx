@@ -24,6 +24,7 @@ export default function CampaignStudio() {
   const [selected, setSelected] = useState(new URLSearchParams(location.search).get('campaign') || '');
   const [detail, setDetail] = useState<any>(null);
   const [error, setError] = useState('');
+  const [loadError,setLoadError]=useState('');
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [form, setForm] = useState({ name: '', brief: '', days: 30, posts_per_day: 1, per_platform: false,
@@ -36,9 +37,9 @@ export default function CampaignStudio() {
     let active = true;
     const load = async () => { try {
       const list = await request(''); if (active) setCampaigns(list.campaigns);
-      if (active) setError('');
+      if (active) setLoadError('');
       if (selected) { const data = await request(`/${encodeURIComponent(selected)}`); if (active) setDetail(data); }
-    } catch (e) { if (active) setError((e as Error).message); } };
+    } catch (e) { if (active) setLoadError((e as Error).message); } };
     setDetail(null); setConfirmed(false);setCancelPrompt(false);setLoading(true); void load().finally(()=>setLoading(false));
     const timer = setInterval(() => {if(!document.hidden)void load();}, 5000);
     return () => { active = false; clearInterval(timer); };
@@ -65,7 +66,7 @@ export default function CampaignStudio() {
   const formatChoices=[['text','Written posts'],['single_image','Images'],['carousel','Carousels'],['reel','Short videos'],['story','Stories']];
   return <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-7 sm:py-8">
     <header className="flex flex-wrap items-start justify-between gap-4"><div className="max-w-xl"><p className="mb-2 text-xs font-medium text-blue">Content planning</p><h1 className="text-3xl font-semibold tracking-tight text-ink">Campaigns</h1><p className="mt-2 text-sm leading-relaxed text-muted">Turn one goal into a plan of posts. Review the cost first, then create drafts at your own pace.</p></div><button type="button" onClick={()=>startTour('campaign-studio')} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-line bg-white px-4 text-sm text-ink"><Compass size={15} /> Show me how</button></header>
-    {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</p>}
+    {(error || loadError) && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error || loadError}</p>}
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
       <form onSubmit={create} className="overflow-hidden rounded-2xl border border-line bg-white">
         <div className="border-b border-line p-5 sm:p-6"><h2 className="text-lg font-semibold text-ink">New campaign</h2><ol data-tour="campaign-steps" aria-label="Campaign setup steps" className="mt-5 flex gap-2">{['Brief','Posting plan','Review'].map((label,index)=><li key={label} className="flex-1"><button type="button" disabled={index>step} onClick={()=>setStep(index)} aria-current={step===index?'step':undefined} className={`flex w-full items-center gap-2 border-b-2 pb-3 text-left text-xs font-medium ${step===index?'border-blue text-blue':index<step?'border-blue/30 text-ink':'border-line text-faint'}`}><span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${step===index?'bg-blue text-white':'bg-soft'}`}>{index<step?<Check size={12}/>:index+1}</span>{label}</button></li>)}</ol></div>

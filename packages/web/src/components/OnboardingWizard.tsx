@@ -74,6 +74,7 @@ function Chip({ label, active, onClick }: { label: string; active: boolean; onCl
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
       className={`rounded-full border px-4 py-2 text-[13px] font-semibold transition-all ${
         active
           ? 'border-indigo-600 bg-indigo-600 text-white shadow-md shadow-indigo-200'
@@ -114,6 +115,7 @@ function TagInput({ value, onChange, placeholder }: { value: string[]; onChange:
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
           placeholder={placeholder}
+          aria-label="Add a product or service"
           className="flex-1 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-[13px] text-gray-900 placeholder:text-gray-300 focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-50 transition-all"
         />
         <button
@@ -336,6 +338,7 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
                 <FieldLabel>What&apos;s your brand or business called?</FieldLabel>
                 <input
                   ref={brandInputRef}
+                  aria-label="Brand or business name"
                   type="text"
                   value={brandName}
                   onChange={(e) => setBrandName(e.target.value)}
@@ -347,6 +350,7 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
                 <FieldLabel optional>Website</FieldLabel>
                 <input
                   type="text"
+                  aria-label="Website"
                   value={website}
                   onChange={(e) => setWebsite(e.target.value)}
                   placeholder="https://…"
@@ -377,6 +381,7 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
             <div>
               <FieldLabel optional>What do you offer?</FieldLabel>
               <textarea
+                aria-label="What do you offer?"
                 value={offering}
                 onChange={(e) => { touch('offering'); setOffering(e.target.value); }}
                 placeholder="e.g. Specialty coffee subscriptions and brewing gear for home baristas."
@@ -406,6 +411,7 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
             <div>
               <FieldLabel optional>Describe your target audience</FieldLabel>
               <textarea
+                aria-label="Target audience"
                 value={audience}
                 onChange={(e) => { touch('audience'); setAudience(e.target.value); }}
                 placeholder="e.g. Urban 25–40s who care about quality coffee, sustainability, and small rituals."
@@ -505,20 +511,20 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
         <CheckCircle2 size={38} className="text-white" />
       </div>
       <div className="space-y-2">
-        <h1 className="text-3xl font-black tracking-tight text-gray-900">Your AI team is briefed 🎉</h1>
+        <h1 className="text-3xl font-black tracking-tight text-gray-900">Your brand is saved</h1>
         <p className="text-[15px] text-gray-500 leading-relaxed">
           {memoriesCreated > 0
-            ? `${memoriesCreated} verified brand ${memoriesCreated === 1 ? 'fact' : 'facts'} saved to memory. In the background, your AI team is scanning top accounts in your niche across your connected channels to discover what works and prepare your first posts.`
-            : 'Your workspace is ready. Your AI team is analyzing your niche and connected social channels to prepare your starter strategy.'}
+            ? `${memoriesCreated} company details saved to memory. Review them anytime under Brand & memory, then use the guide to plan your first campaign.`
+            : 'Your workspace is ready. The quick start guide shows you how to connect a channel, plan content, and review your first posts.'}
         </p>
       </div>
       <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:justify-center">
         <button
           type="button"
-          onClick={() => { onComplete?.(); onDismiss?.(); onNavigate('nova'); }}
+          onClick={() => { onComplete?.(); onDismiss?.(); onNavigate('quick-start'); }}
           className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-[14px] font-bold text-white hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-200"
         >
-          <Sparkles size={15} /> View AI Team & Content
+          <Compass size={15} /> Open quick start guide
         </button>
         <button
           type="button"
@@ -534,7 +540,7 @@ export default function OnboardingWizard({ user, onNavigate, onComplete, onDismi
           onClick={() => { onComplete?.(); onDismiss?.(); onNavigate('dashboard'); }}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors"
         >
-          <Compass size={14} /> Start guided system tour
+          <Compass size={14} /> Go to my home
         </button>
         <button
           type="button"

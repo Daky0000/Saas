@@ -13,7 +13,7 @@ const user={id:'smoke-user',email:'smoke@example.com',name:'Smoke User',username
 let campaign=null,preferences=[{id:'preference',note:'Use a calm, specific voice',scope:'text',kind:'rule'}];
 const operations=[];
 await page.addInitScript(user=>{
-  localStorage.setItem('force_auth_reset_v8','1');localStorage.setItem('dw_onboarded','1');
+  localStorage.setItem('force_auth_reset_v8','1');if(localStorage.getItem('smoke-show-onboarding')!=='1')localStorage.setItem('dw_onboarded','1');
   localStorage.setItem('auth_token','smoke-token');localStorage.setItem('auth_session','true');localStorage.setItem('auth_user',JSON.stringify(user));
 },user);
 await page.route('**/api/**',async route=>{
@@ -120,6 +120,17 @@ try {
   await page.getByRole('button',{name:'Images',exact:true}).click();
   await page.getByRole('dialog',{name:'Tour finished'}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false);
+  await page.getByRole('button',{name:'Start working',exact:true}).click();
+  await page.evaluate(()=>{localStorage.setItem('smoke-show-onboarding','1');localStorage.removeItem('dw_onboarded');});
+  await page.goto(origin+'/guide');
+  await page.getByLabel('Brand or business name').fill('Ghana Refill Studio');
+  for(let index=0;index<3;index++)await page.getByRole('button',{name:'Continue',exact:true}).click();
+  await page.getByRole('button',{name:'Save my brand',exact:true}).click();
+  await page.getByRole('heading',{name:'Your brand is saved'}).waitFor();
+  await page.getByRole('button',{name:'Open quick start guide',exact:true}).click();
+  await page.getByRole('heading',{name:'From your business to your first post.'}).waitFor();
+  assert.equal(await page.getByRole('dialog').count(),0);
+  await page.evaluate(()=>localStorage.removeItem('smoke-show-onboarding'));
   assert.deepEqual(errors,[]);
-  console.log('PASS: campaign quote, confirmation, pause/resume; memory edit/delete; visual memory; mobile overflow; simple navigation; guide search; cross-page tours; keyboard focus; interactive memory tour; no page errors.');
+  console.log('PASS: campaign quote, confirmation, pause/resume; memory edit/delete; visual memory; mobile overflow; simple navigation; guide search; cross-page tours; keyboard focus; interactive memory tour; onboarding completion; no page errors.');
 } finally {await browser.close();}
