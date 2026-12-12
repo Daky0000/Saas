@@ -95,7 +95,7 @@ export function mergeTourState(base: TourState, incoming: TourState): TourState 
   for (const [id, next] of Object.entries(incoming.tours ?? {})) {
     if (!isRecord(next)) continue;
     const prev = tours[id];
-    tours[id] = prev && RANK[prev.status] > RANK[next.status] && next.status === 'started' ? prev : next;
+    tours[id] = prev && ((RANK[prev.status] > RANK[next.status] && next.status === 'started') || Date.parse(prev.at) > Date.parse(next.at)) ? prev : next;
   }
   return { tours };
 }

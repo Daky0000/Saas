@@ -43,7 +43,7 @@ export function mergeUiState(base: UiState, incoming: UiState): UiState {
   const tours: Record<string, TourRecord> = { ...base.tours };
   for (const [id, next] of Object.entries(incoming.tours)) {
     const prev = tours[id];
-    tours[id] = prev && RANK[prev.status] > RANK[next.status] && next.status === 'started' ? prev : next;
+    tours[id] = prev && ((RANK[prev.status] > RANK[next.status] && next.status === 'started') || Date.parse(prev.at) > Date.parse(next.at)) ? prev : next;
   }
   const ids = Object.keys(tours);
   // Bounded: the oldest records go first.

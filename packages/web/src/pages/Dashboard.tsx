@@ -8,7 +8,6 @@ import {
   ImageIcon,
   Link2,
   Loader2,
-  Palette,
   Plus,
   Sparkles,
   Users,
@@ -210,8 +209,6 @@ function OnboardingChecklist({
   hasBrief,
   hasAccounts,
   hasPosts,
-  hasDesigns,
-  hasEmails,
   userId,
 }: {
   hasBrief: boolean;
@@ -225,11 +222,9 @@ function OnboardingChecklist({
   const [dismissed, setDismissed] = useState(() => localStorage.getItem(storageKey) === '1');
 
   const steps = [
-    { label: 'Brief your AI team about your brand', done: hasBrief, href: '/memory', icon: Sparkles },
+    { label: 'Add your company facts', done: hasBrief, href: '/memory', icon: Sparkles },
     { label: 'Connect a social platform', done: hasAccounts, href: '/integrations', icon: Link2 },
     { label: 'Create your first post', done: hasPosts, href: '/posts', icon: FileText },
-    { label: 'Design a card in Visual Studio', done: hasDesigns, href: '/cards', icon: Palette },
-    { label: 'Send a marketing email', done: hasEmails, href: '/marketing/email', icon: Bell },
   ];
   const completed = steps.filter((s) => s.done).length;
   const allDone = completed === steps.length;
@@ -442,9 +437,9 @@ export default function Dashboard({ currentUser }: DashboardProps) {
       description: 'Draft, schedule, and publish across your connected channels.',
     },
     {
-      to: '/tasks',
-      title: 'Task board',
-      description: 'Keep campaign delivery, milestones, and reviews in view.',
+      to: '/campaign-studio',
+      title: 'Plan a campaign',
+      description: 'Choose your goal, channels, and daily posts. Review the estimate first.',
     },
     {
       to: '/cards',
@@ -462,7 +457,7 @@ export default function Dashboard({ currentUser }: DashboardProps) {
     <div className="os-dashboard">
       <PageHeader
         eyebrow="Workspace overview"
-        title="The bigger picture. Clear direction."
+        title="Your workspace"
         subtitle={`${greeting}, ${greetingName}. ${dateStr} — here is where your workspace stands.`}
         action={
           <Button variant="accent" onClick={() => navigate('/posts')}>
@@ -471,6 +466,10 @@ export default function Dashboard({ currentUser }: DashboardProps) {
         }
       />
 
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-white p-5">
+        <div className="max-w-xl"><h2 className="font-semibold text-ink">A clear path to your first campaign</h2><p className="mt-1 text-sm leading-relaxed text-muted">Add your business details, connect a channel, then create and review your posts.</p></div>
+        <button type="button" onClick={()=>navigate('/guide')} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue px-4 py-2 text-sm font-medium text-white">Open the quick start guide<ArrowRight size={15}/></button>
+      </section>
       {loading ? (
         <Loading rows={5} />
       ) : error ? (

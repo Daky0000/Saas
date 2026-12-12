@@ -115,3 +115,6 @@ packages/**/.env.*.local
 /SYSTEM_OVERVIEW.docx
 
 files/
+
+# Local browser verification artifacts
+/test-results/

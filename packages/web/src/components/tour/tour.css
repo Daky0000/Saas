@@ -45,13 +45,13 @@
 .dt-dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--line, #E3E6EB); transition: all .25s; }
 .dt-dots i.on { width: 18px; background: var(--blue, #2563EB); }
 .dt-dots i.done { background: var(--faint, #8A91A0); }
-.dt-btn { border-radius: 10px; padding: 7px 12px; font-size: 12.5px; font-weight: 700; line-height: 1; white-space: nowrap; cursor: pointer; }
+.dt-btn { min-height: 40px; border-radius: 10px; padding: 7px 12px; font-size: 12.5px; font-weight: 700; line-height: 1; white-space: nowrap; cursor: pointer; }
 .dt-btn:focus-visible { outline: 2px solid var(--blue, #2563EB); outline-offset: 2px; }
 .dt-pri { background: var(--blue, #2563EB); color: #fff; border: 1px solid var(--blue, #2563EB); }
 .dt-pri:hover { background: var(--blue-d, #1D4ED8); }
 .dt-ghost { background: #fff; color: var(--ink, #0D1526); border: 1px solid var(--line, #E3E6EB); }
 .dt-ghost:hover { background: var(--soft, #F6F7F9); }
-.dt-skip { font-size: 12px; color: var(--muted, #5B6374); padding: 0 6px; background: none; border: 0; cursor: pointer; }
+.dt-skip { min-height: 40px; font-size: 12px; color: var(--muted, #5B6374); padding: 0 6px; background: none; border: 0; cursor: pointer; }
 .dt-skip:hover { color: var(--ink, #0D1526); }
 .dt-arrow { position: absolute; width: 12px; height: 12px; background: #fff; border: 1px solid var(--line, #E3E6EB); transform: rotate(45deg); }
 

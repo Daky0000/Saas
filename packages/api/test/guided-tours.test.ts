@@ -34,6 +34,12 @@ test('tour progress: a replay ("started") never undoes "done" or "dismissed"; an
   assert.ok(!core.tourSettled(core.mergeTourState(base, incoming), 'surveys'));
 });
 
+test('tour progress: stale device responses cannot overwrite newer progress',()=>{
+  const base={tours:{campaign:{status:'started' as const,step:3,at:at('2026-12-12')}}};
+  const stale={tours:{campaign:{status:'started' as const,step:1,at:at('2026-12-11')}}};
+  for(const merge of [core.mergeTourState,ui.mergeUiState])assert.equal(merge(base,stale).tours.campaign.step,3);
+});
+
 test('tour progress API: only well-formed records are kept (ids, statuses, steps, dates bounded)', () => {
   const clean = ui.cleanUiState({ tours: {
     'marketing-contacts': { status: 'done', step: 4, at: '2026-11-02T10:00:00Z' },
